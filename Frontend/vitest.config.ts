@@ -9,7 +9,7 @@ export default mergeConfig(
       environment: 'node',
       setupFiles: ['fake-indexeddb/auto'],
       include: ['tests/unit/**/*.test.ts'],
-      exclude: [...configDefaults.exclude, 'e2e/**'],
+      exclude: [...configDefaults.exclude, 'tests/e2e/**'],
       root: fileURLToPath(new URL('./', import.meta.url)),
     },
   }),

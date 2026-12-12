@@ -1,110 +1,51 @@
+import { existsSync } from 'node:fs'
 import process from 'node:process'
-import { defineConfig, devices } from '@playwright/test'
+import { defineConfig } from '@playwright/test'
 
-/**
- * Read environment variables from file.
- * https://github.com/motdotla/dotenv
- */
-// require('dotenv').config();
+// .env.local holds E2E_DATABASE_URL (a secret: never log it) and the screen size.
+if (existsSync('.env.local')) process.loadEnvFile('.env.local')
 
-/**
- * See https://playwright.dev/docs/test-configuration.
- */
+const screenWidth = Number(process.env.SCREEN_WIDTH ?? 1920)
+const screenHeight = Number(process.env.SCREEN_HEIGHT ?? 1080)
+// 59 % per dimension is about 35 % of the screen area.
+const width = Math.round(screenWidth * 0.59)
+const height = Math.round(screenHeight * 0.59)
+const left = Math.round((screenWidth - width) / 2)
+const top = Math.round((screenHeight - height) / 2)
+
 export default defineConfig({
-  testDir: './e2e',
-  /* Maximum time one test can run for. */
-  timeout: 30 * 1000,
-  expect: {
-    /**
-     * Maximum time expect() should wait for the condition to be met.
-     * For example in `await expect(locator).toHaveText();`
-     */
-    timeout: 5000,
-  },
-  /* Fail the build on CI if you accidentally left test.only in the source code. */
+  testDir: './tests/e2e',
+  globalTeardown: './tests/e2e/global-teardown.ts',
+  timeout: 60_000,
+  expect: { timeout: 10_000 },
   forbidOnly: !!process.env.CI,
-  /* Retry on CI only */
-  retries: process.env.CI ? 2 : 0,
-  /* Opt out of parallel tests on CI. */
-  workers: process.env.CI ? 1 : undefined,
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  reporter: 'html',
-  /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
+  retries: 0,
+  workers: 1,
+  reporter: [['list']],
   use: {
-    /* Maximum time each action such as `click()` can take. Defaults to 0 (no limit). */
-    actionTimeout: 0,
-    /* Base URL to use in actions like `await page.goto('/')`. */
-    baseURL: process.env.CI ? 'http://localhost:4173' : 'http://localhost:5173',
-
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    trace: 'on-first-retry',
-
-    /* Only on CI systems run the tests headless */
-    headless: !!process.env.CI,
+    baseURL: 'http://localhost:5173',
+    headless: false,
+    channel: 'chrome',
+    viewport: null,
+    trace: 'retain-on-failure',
+    launchOptions: {
+      slowMo: 150,
+      args: [`--window-size=${width},${height}`, `--window-position=${left},${top}`],
+    },
   },
-
-  /* Configure projects for major browsers */
-  projects: [
+  projects: [{ name: 'chrome' }],
+  webServer: [
     {
-      name: 'chromium',
-      use: {
-        ...devices['Desktop Chrome'],
-      },
+      command: 'dotnet run --launch-profile http --project ../Backend/ChatApp',
+      url: 'http://localhost:5248/health/ready',
+      reuseExistingServer: true,
+      timeout: 180_000,
+      env: { RateLimiting__AuthPermitLimit: '1000' },
     },
     {
-      name: 'firefox',
-      use: {
-        ...devices['Desktop Firefox'],
-      },
+      command: 'npm run dev',
+      url: 'http://localhost:5173',
+      reuseExistingServer: true,
     },
-    {
-      name: 'webkit',
-      use: {
-        ...devices['Desktop Safari'],
-      },
-    },
-
-    /* Test against mobile viewports. */
-    // {
-    //   name: 'Mobile Chrome',
-    //   use: {
-    //     ...devices['Pixel 5'],
-    //   },
-    // },
-    // {
-    //   name: 'Mobile Safari',
-    //   use: {
-    //     ...devices['iPhone 12'],
-    //   },
-    // },
-
-    /* Test against branded browsers. */
-    // {
-    //   name: 'Microsoft Edge',
-    //   use: {
-    //     channel: 'msedge',
-    //   },
-    // },
-    // {
-    //   name: 'Google Chrome',
-    //   use: {
-    //     channel: 'chrome',
-    //   },
-    // },
   ],
-
-  /* Folder for test artifacts such as screenshots, videos, traces, etc. */
-  // outputDir: 'test-results/',
-
-  /* Run your local dev server before starting the tests */
-  webServer: {
-    /**
-     * Use the dev server by default for faster feedback loop.
-     * Use the preview server on CI for more realistic testing.
-     * Playwright will re-use the local server if there is already a dev-server running.
-     */
-    command: process.env.CI ? 'npm run preview' : 'npm run dev',
-    port: process.env.CI ? 4173 : 5173,
-    reuseExistingServer: !process.env.CI,
-  },
 })
