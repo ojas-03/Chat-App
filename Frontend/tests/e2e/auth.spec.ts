@@ -1,5 +1,5 @@
-import { expect, test } from '@playwright/test'
-import { PASSWORD, registerUser } from './helpers'
+import { expect, test, type Browser, type BrowserContext } from '@playwright/test'
+import { PASSWORD, registerUser, signIn } from './helpers'
 
 test('register, reload stays signed in, sign out returns to sign-in', async ({ page }) => {
   await registerUser(page, 'Alice')
@@ -45,3 +45,36 @@ test('second tab shows "open in another window" and Use here takes over', async 
   await expect(second.getByRole('heading', { name: 'Chats' })).toBeVisible()
   await expect(first.getByText('Orvyx is open in another window')).toBeVisible()
 })
+
+/** A new browser session from `context`: only cookies with an expiry date survive a restart. */
+async function restart(browser: Browser, context: BrowserContext) {
+  const state = await context.storageState()
+  const restarted = await browser.newContext({
+    storageState: { ...state, cookies: state.cookies.filter((c) => c.expires > 0) },
+  })
+  return restarted.newPage()
+}
+
+for (const remember of [false, true]) {
+  test(`"Keep me signed in" ${remember ? 'ticked keeps' : 'unticked ends'} the session across a browser restart`, async ({
+    browser,
+  }) => {
+    const context = await browser.newContext()
+    const page = await context.newPage()
+    const { email } = await registerUser(page, 'Remy')
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.getByRole('button', { name: 'Sign out' }).click()
+    await expect(page).toHaveURL(/sign-in/)
+
+    await signIn(page, email, { remember })
+    await page.reload()
+    await expect(page.getByRole('heading', { name: 'Chats' })).toBeVisible()
+
+    const after = await restart(browser, context)
+    await context.close()
+    await after.goto('/')
+    const expected = remember ? 'Chats' : 'Sign in to Orvyx'
+    await expect(after.getByRole('heading', { name: expected })).toBeVisible()
+    await after.context().close()
+  })
+}

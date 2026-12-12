@@ -34,10 +34,15 @@ export async function registerUser(
 }
 
 /** Signs an existing user in through the UI and waits for the main view. */
-export async function signIn(page: Page, email: string): Promise<void> {
+export async function signIn(
+  page: Page,
+  email: string,
+  { remember = true }: { remember?: boolean } = {},
+): Promise<void> {
   await page.goto('/sign-in')
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(PASSWORD)
+  await page.getByLabel('Keep me signed in').setChecked(remember)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.getByRole('heading', { name: 'Chats' })).toBeVisible()
 }
