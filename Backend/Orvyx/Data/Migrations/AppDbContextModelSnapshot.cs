@@ -17,7 +17,7 @@ namespace Orvyx.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasDefaultSchema("chatapp")
+                .HasDefaultSchema("orvyx")
                 .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
@@ -59,7 +59,7 @@ namespace Orvyx.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_call_participants_call_id_user_id");
 
-                    b.ToTable("call_participants", "chatapp");
+                    b.ToTable("call_participants", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.CallSession", b =>
@@ -100,7 +100,7 @@ namespace Orvyx.Data.Migrations
                         .IsDescending(false, true)
                         .HasDatabaseName("ix_call_sessions_caller_id_started_at");
 
-                    b.ToTable("call_sessions", "chatapp");
+                    b.ToTable("call_sessions", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.DeviceToken", b =>
@@ -137,7 +137,7 @@ namespace Orvyx.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_device_tokens_user_id_token");
 
-                    b.ToTable("device_tokens", "chatapp");
+                    b.ToTable("device_tokens", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.Message", b =>
@@ -180,7 +180,7 @@ namespace Orvyx.Data.Migrations
                         .IsDescending(false, false, true, true)
                         .HasDatabaseName("ix_messages_sender_id_receiver_id_created_at_id");
 
-                    b.ToTable("messages", "chatapp", t =>
+                    b.ToTable("messages", "orvyx", t =>
                         {
                             t.HasCheckConstraint("ck_messages_has_content", "text IS NOT NULL OR image_url IS NOT NULL");
 
@@ -232,7 +232,7 @@ namespace Orvyx.Data.Migrations
                         .HasDatabaseName("ix_one_time_prekeys_unconsumed")
                         .HasFilter("NOT is_consumed");
 
-                    b.ToTable("one_time_prekeys", "chatapp");
+                    b.ToTable("one_time_prekeys", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.PrekeyBundle", b =>
@@ -283,7 +283,7 @@ namespace Orvyx.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_prekey_bundles_user_id");
 
-                    b.ToTable("prekey_bundles", "chatapp");
+                    b.ToTable("prekey_bundles", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.RefreshToken", b =>
@@ -337,7 +337,7 @@ namespace Orvyx.Data.Migrations
                     b.HasIndex("UserId")
                         .HasDatabaseName("ix_refresh_tokens_user_id");
 
-                    b.ToTable("refresh_tokens", "chatapp");
+                    b.ToTable("refresh_tokens", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.User", b =>
@@ -396,7 +396,7 @@ namespace Orvyx.Data.Migrations
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("FullName"), "gin");
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("FullName"), new[] { "gin_trgm_ops" });
 
-                    b.ToTable("users", "chatapp");
+                    b.ToTable("users", "orvyx");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.CallParticipant", b =>

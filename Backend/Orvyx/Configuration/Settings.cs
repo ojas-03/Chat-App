@@ -53,7 +53,7 @@ public sealed class CloudinaryOptions
     public string CloudName { get; init; } = string.Empty;
     public string ApiKey { get; init; } = string.Empty;
     public string ApiSecret { get; init; } = string.Empty;
-    public string RootFolder { get; init; } = "chatapp";
+    public string RootFolder { get; init; } = "orvyx";
 
     public bool IsConfigured =>
         !string.IsNullOrWhiteSpace(CloudName)

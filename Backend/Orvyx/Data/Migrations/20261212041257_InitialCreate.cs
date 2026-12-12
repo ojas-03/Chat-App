@@ -12,14 +12,14 @@ namespace Orvyx.Data.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.EnsureSchema(
-                name: "chatapp");
+                name: "orvyx");
 
             migrationBuilder.AlterDatabase()
                 .Annotation("Npgsql:PostgresExtension:pg_trgm", ",,");
 
             migrationBuilder.CreateTable(
                 name: "users",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -38,7 +38,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "call_sessions",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -54,7 +54,7 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_call_sessions_users_caller_id",
                         column: x => x.caller_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -62,7 +62,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "device_tokens",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -77,7 +77,7 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_device_tokens_users_user_id",
                         column: x => x.user_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -85,7 +85,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "messages",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -103,14 +103,14 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_messages_users_receiver_id",
                         column: x => x.receiver_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
                     table.ForeignKey(
                         name: "fk_messages_users_sender_id",
                         column: x => x.sender_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -118,7 +118,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "prekey_bundles",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -136,7 +136,7 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_prekey_bundles_users_user_id",
                         column: x => x.user_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -144,7 +144,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "refresh_tokens",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -162,7 +162,7 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_refresh_tokens_users_user_id",
                         column: x => x.user_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -170,7 +170,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "call_participants",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -185,14 +185,14 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_call_participants_call_sessions_call_id",
                         column: x => x.call_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "call_sessions",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
                     table.ForeignKey(
                         name: "fk_call_participants_users_user_id",
                         column: x => x.user_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "users",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -200,7 +200,7 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateTable(
                 name: "one_time_prekeys",
-                schema: "chatapp",
+                schema: "orvyx",
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -217,7 +217,7 @@ namespace Orvyx.Data.Migrations
                     table.ForeignKey(
                         name: "fk_one_time_prekeys_prekey_bundles_bundle_id",
                         column: x => x.bundle_id,
-                        principalSchema: "chatapp",
+                        principalSchema: "orvyx",
                         principalTable: "prekey_bundles",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
@@ -225,95 +225,95 @@ namespace Orvyx.Data.Migrations
 
             migrationBuilder.CreateIndex(
                 name: "ix_call_participants_call_id_user_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "call_participants",
                 columns: new[] { "call_id", "user_id" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_call_participants_user_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "call_participants",
                 column: "user_id");
 
             migrationBuilder.CreateIndex(
                 name: "ix_call_sessions_caller_id_started_at",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "call_sessions",
                 columns: new[] { "caller_id", "started_at" },
                 descending: new[] { false, true });
 
             migrationBuilder.CreateIndex(
                 name: "ix_device_tokens_user_id_token",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "device_tokens",
                 columns: new[] { "user_id", "token" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_messages_receiver_id_sender_id_created_at_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "messages",
                 columns: new[] { "receiver_id", "sender_id", "created_at", "id" },
                 descending: new[] { false, false, true, true });
 
             migrationBuilder.CreateIndex(
                 name: "ix_messages_sender_id_receiver_id_created_at_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "messages",
                 columns: new[] { "sender_id", "receiver_id", "created_at", "id" },
                 descending: new[] { false, false, true, true });
 
             migrationBuilder.CreateIndex(
                 name: "ix_one_time_prekeys_bundle_id_key_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "one_time_prekeys",
                 columns: new[] { "bundle_id", "key_id" },
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_one_time_prekeys_unconsumed",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "one_time_prekeys",
                 columns: new[] { "bundle_id", "key_id" },
                 filter: "NOT is_consumed");
 
             migrationBuilder.CreateIndex(
                 name: "ix_prekey_bundles_user_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "prekey_bundles",
                 column: "user_id",
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_refresh_tokens_family_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "refresh_tokens",
                 column: "family_id");
 
             migrationBuilder.CreateIndex(
                 name: "ix_refresh_tokens_token_hash",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "refresh_tokens",
                 column: "token_hash",
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_refresh_tokens_user_id",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "refresh_tokens",
                 column: "user_id");
 
             migrationBuilder.CreateIndex(
                 name: "ix_users_email",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "users",
                 column: "email",
                 unique: true);
 
             migrationBuilder.CreateIndex(
                 name: "ix_users_full_name",
-                schema: "chatapp",
+                schema: "orvyx",
                 table: "users",
                 column: "full_name")
                 .Annotation("Npgsql:IndexMethod", "gin")
@@ -325,35 +325,35 @@ namespace Orvyx.Data.Migrations
         {
             migrationBuilder.DropTable(
                 name: "call_participants",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "device_tokens",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "messages",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "one_time_prekeys",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "refresh_tokens",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "call_sessions",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "prekey_bundles",
-                schema: "chatapp");
+                schema: "orvyx");
 
             migrationBuilder.DropTable(
                 name: "users",
-                schema: "chatapp");
+                schema: "orvyx");
         }
     }
 }

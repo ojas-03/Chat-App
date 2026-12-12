@@ -5,8 +5,8 @@ namespace Orvyx.Controllers;
 /// <summary>httpOnly cookies used by browser clients (native clients use the Authorization header).</summary>
 public static class AuthCookies
 {
-    public const string AccessToken = "chatapp_access_token";
-    public const string RefreshToken = "chatapp_refresh_token";
+    public const string AccessToken = "orvyx_access_token";
+    public const string RefreshToken = "orvyx_refresh_token";
 
     /// <summary>The refresh cookie is only sent to auth endpoints, never to the rest of the API.</summary>
     public const string RefreshTokenPath = "/api/auth";

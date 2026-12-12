@@ -29,10 +29,10 @@ public sealed class PrekeyRepository(AppDbContext dbContext) : IPrekeyRepository
         // Not composable: EF must not wrap this in a subquery, so materialise it as-is. Columns map to
         // ConsumedPrekeyRow through the snake_case naming convention.
         var rows = await dbContext.Database.SqlQuery<ConsumedPrekeyRow>($"""
-            UPDATE chatapp.one_time_prekeys
+            UPDATE orvyx.one_time_prekeys
             SET is_consumed = TRUE, consumed_at = {consumedAt}
             WHERE id = (
-                SELECT id FROM chatapp.one_time_prekeys
+                SELECT id FROM orvyx.one_time_prekeys
                 WHERE bundle_id = {bundleId} AND NOT is_consumed
                 ORDER BY key_id
                 LIMIT 1

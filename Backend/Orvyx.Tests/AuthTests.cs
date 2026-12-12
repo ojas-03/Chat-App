@@ -104,8 +104,8 @@ public sealed class AuthTests(OrvyxFactory factory)
     {
         var forged = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
         {
-            Issuer = "chatapp-api",
-            Audience = "chatapp-clients",
+            Issuer = "orvyx-api",
+            Audience = "orvyx-clients",
             Expires = DateTime.UtcNow.AddMinutes(5),
             Claims = new Dictionary<string, object> { [JwtRegisteredClaimNames.Sub] = Guid.NewGuid().ToString() },
             SigningCredentials = new SigningCredentials(

@@ -93,7 +93,7 @@
             "if (body.user.id === pm.collectionVariables.get('bobId')) pm.collectionVariables.set('bobToken', body.accessToken);"
           ] } }],
           "request": {
-            "description": "Uses the chatapp_refresh_token cookie from the most recent register/login/refresh. Each refresh rotates the token; replaying an old one revokes the session.",
+            "description": "Uses the orvyx_refresh_token cookie from the most recent register/login/refresh. Each refresh rotates the token; replaying an old one revokes the session.",
             "method": "POST",
             "header": [],
             "url": { "raw": "{{baseUrl}}/api/auth/refresh", "host": ["{{baseUrl}}"], "path": ["api", "auth", "refresh"] }

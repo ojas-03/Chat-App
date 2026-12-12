@@ -6,7 +6,7 @@ namespace Orvyx.Data;
 
 public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
 {
-    public const string Schema = "chatapp";
+    public const string Schema = "orvyx";
 
     public DbSet<User> Users => Set<User>();
     public DbSet<Message> Messages => Set<Message>();

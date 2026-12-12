@@ -10,7 +10,7 @@ using Npgsql;
 namespace Orvyx.Tests;
 
 /// <summary>
-/// Hosts the API in memory against a dedicated <c>chatapp_test</c> database, recreated from the
+/// Hosts the API in memory against a dedicated <c>orvyx_test</c> database, recreated from the
 /// migrations once per test run. The connection comes from <c>OrvyxTests:ConnectionString</c> or,
 /// by default, the app's <c>ConnectionStrings:MigrationConnection</c> user-secret (owner role).
 /// </summary>
@@ -57,6 +57,6 @@ public sealed class OrvyxFactory : WebApplicationFactory<Program>, IAsyncLifetim
                                  "Integration tests need OrvyxTests:ConnectionString or " +
                                  "ConnectionStrings:MigrationConnection (a role allowed to create databases).");
 
-        return new NpgsqlConnectionStringBuilder(baseConnection) { Database = "chatapp_test" }.ConnectionString;
+        return new NpgsqlConnectionStringBuilder(baseConnection) { Database = "orvyx_test" }.ConnectionString;
     }
 }
