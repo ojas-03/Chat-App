@@ -1,16 +1,17 @@
 namespace ChatApp.Models.Entities;
 
-public class PrekeyBundle
+/// <summary>A user's published X3DH key material (public keys only).</summary>
+public class PrekeyBundle : IHasCreatedAt, IHasUpdatedAt
 {
     public Guid Id { get; set; }
     public Guid UserId { get; set; }
-    public string IdentityPublicKey { get; set; } = string.Empty;
-    public string SignedPrekey { get; set; } = string.Empty;
-    public string SignedPrekeySignature { get; set; } = string.Empty;
+    public required string IdentityPublicKey { get; set; }
+    public required string SignedPrekey { get; set; }
+    public required string SignedPrekeySignature { get; set; }
     public int SignedPrekeyId { get; set; }
-    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
 
-    // Navigation properties
     public User User { get; set; } = null!;
-    public ICollection<OneTimePrekey> OneTimePrekeys { get; set; } = new List<OneTimePrekey>();
+    public ICollection<OneTimePrekey> OneTimePrekeys { get; set; } = [];
 }

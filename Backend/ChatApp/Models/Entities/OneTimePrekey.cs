@@ -1,14 +1,14 @@
 namespace ChatApp.Models.Entities;
 
-public class OneTimePrekey
+public class OneTimePrekey : IHasCreatedAt
 {
     public Guid Id { get; set; }
     public Guid BundleId { get; set; }
     public int KeyId { get; set; }
-    public string PublicKey { get; set; } = string.Empty;
-    public bool IsConsumed { get; set; } = false;
+    public required string PublicKey { get; set; }
+    public bool IsConsumed { get; set; }
     public DateTime? ConsumedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
 
-    // Navigation properties
     public PrekeyBundle Bundle { get; set; } = null!;
 }
