@@ -248,6 +248,12 @@ export class ChatClient extends Emitter<ChatEvents> {
     }
   }
 
+  /** Re-queries the presence of `ids` (for example a chat just started). Never rejects. */
+  async refreshPresence(ids: string[]): Promise<void> {
+    if (this.state !== 'connected' || this.stopped) return
+    await this.queryPresence(ids).catch(ignore)
+  }
+
   /** Replaces the known presence of `ids` (in chunks the backend accepts). */
   private async queryPresence(ids: string[]): Promise<void> {
     for (let i = 0; i < ids.length; i += PRESENCE_CHUNK) {

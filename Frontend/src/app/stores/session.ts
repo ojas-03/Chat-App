@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref, shallowRef } from 'vue'
 import { AuthSession } from '../../core/api/auth'
-import { createApi } from '../../core/api/endpoints'
+import { createApi, type Api } from '../../core/api/endpoints'
 import { ApiClient } from '../../core/api/http'
 import type { UserProfile } from '../../core/api/types'
 import { ChatClient } from '../../core/chat/chatClient'
@@ -15,6 +15,8 @@ export type SessionDeps = {
   auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired'>
   acquireTab: (onLost: () => void, steal?: boolean) => Promise<'acquired' | 'busy'>
   startClient: (user: UserProfile) => Promise<ChatClient>
+  /** REST calls the UI makes directly (user search, conversation list). */
+  api?: Pick<Api, 'users' | 'conversations'>
 }
 
 function defaultDeps(): SessionDeps {
@@ -23,6 +25,7 @@ function defaultDeps(): SessionDeps {
   const api = createApi(new ApiClient(baseUrl, auth))
   return {
     auth,
+    api,
     acquireTab: acquireActiveTab,
     startClient: (user) =>
       ChatClient.start({
@@ -171,7 +174,18 @@ export function createSessionStore(deps: SessionDeps) {
       await bootstrap()
     }
 
-    return { status, user, client, startError, bootstrap, signIn, register, signOut, useHere }
+    return {
+      status,
+      user,
+      client,
+      api: deps.api,
+      startError,
+      bootstrap,
+      signIn,
+      register,
+      signOut,
+      useHere,
+    }
   })
 }
 
