@@ -36,7 +36,7 @@ const input =
       novalidate
       @submit.prevent="submit"
     >
-      <h1 class="text-2xl font-semibold text-gray-900">Sign in to ChatApp</h1>
+      <h1 class="text-2xl font-semibold text-gray-900">Sign in to Orvyx</h1>
       <p v-if="formError" role="alert" class="mt-4 rounded-md bg-red-50 p-3 text-sm text-red-700">
         {{ formError }}
       </p>

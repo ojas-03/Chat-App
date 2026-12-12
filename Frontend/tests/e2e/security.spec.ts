@@ -95,7 +95,7 @@ test('bob\'s old browser shows "active on another device" once alice messages th
   await expect(bob.getByRole('heading', { name: 'Chats' })).toBeVisible()
 
   await send(alice, 'Only the new browser can read this')
-  await expect(bob.getByText('ChatApp is now active on another device')).toBeVisible()
+  await expect(bob.getByText('Orvyx is now active on another device')).toBeVisible()
   await fresh.page.getByRole('button', { name: aliceName }).click()
   await expect(log(fresh.page).getByText('Only the new browser can read this')).toBeVisible()
   await fresh.context.close()

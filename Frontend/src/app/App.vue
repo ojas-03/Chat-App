@@ -10,7 +10,7 @@ const button =
 <template>
   <BlockingScreen
     v-if="session.startError"
-    title="Could not start ChatApp"
+    title="Could not start Orvyx"
     :message="session.startError"
   >
     <button type="button" :class="button" @click="session.bootstrap()">Retry</button>
@@ -23,14 +23,14 @@ const button =
   />
   <BlockingScreen
     v-else-if="session.status === 'otherTab'"
-    title="ChatApp is open in another window"
-    message="Use ChatApp here instead and the other window will stop."
+    title="Orvyx is open in another window"
+    message="Use Orvyx here instead and the other window will stop."
   >
     <button type="button" :class="button" @click="session.useHere()">Use here</button>
   </BlockingScreen>
   <BlockingScreen
     v-else-if="session.status === 'staleDevice'"
-    title="ChatApp is now active on another device"
+    title="Orvyx is now active on another device"
     message="You signed in on another browser. Sign out to remove the data on this one."
   >
     <button type="button" :class="button" @click="session.signOut()">Sign out</button>

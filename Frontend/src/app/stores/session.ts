@@ -122,7 +122,7 @@ export function createSessionStore(deps: SessionDeps) {
           status.value = 'staleDevice'
           return
         }
-        startError.value = e instanceof Error ? e.message : 'Could not start ChatApp'
+        startError.value = e instanceof Error ? e.message : 'Could not start Orvyx'
         status.value = 'loading'
       }
     }
@@ -154,7 +154,7 @@ export function createSessionStore(deps: SessionDeps) {
       await startClient(profile, gen)
     }
 
-    /** False (and the "open in another window" screen) when another tab runs ChatApp. */
+    /** False (and the "open in another window" screen) when another tab runs Orvyx. */
     async function lockForSignIn(): Promise<boolean> {
       if (await ensureLock()) return true
       status.value = 'otherTab'

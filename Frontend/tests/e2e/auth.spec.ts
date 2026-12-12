@@ -39,9 +39,9 @@ test('second tab shows "open in another window" and Use here takes over', async 
 
   const second = await context.newPage()
   await second.goto('/')
-  await expect(second.getByText('ChatApp is open in another window')).toBeVisible()
+  await expect(second.getByText('Orvyx is open in another window')).toBeVisible()
 
   await second.getByRole('button', { name: 'Use here' }).click()
   await expect(second.getByRole('heading', { name: 'Chats' })).toBeVisible()
-  await expect(first.getByText('ChatApp is open in another window')).toBeVisible()
+  await expect(first.getByText('Orvyx is open in another window')).toBeVisible()
 })

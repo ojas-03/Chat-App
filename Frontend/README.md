@@ -1,4 +1,4 @@
-# ChatApp frontend
+# Orvyx frontend
 
 WhatsApp-style end-to-end encrypted web chat client. Vue 3.5, TypeScript, Pinia, Tailwind 4, Vite.
 Unit tests with Vitest, end-to-end tests with Playwright.
@@ -23,7 +23,7 @@ Set in `.env.local` (git-ignored). Never commit real passwords.
 | Variable | Purpose |
 |---|---|
 | `VITE_API_BASE_URL` | Production only: base URL of the API (a trailing `/` is ignored). Leave empty in dev; the Vite proxy forwards `/api` and `/hubs` to `http://localhost:5248`. See the note below before pointing it at another site. |
-| `E2E_DATABASE_URL` | Postgres URL of the database **owner** role, e.g. `postgres://<owner>:<password>@localhost:5432/chatapp`. The e2e tests read stored messages from it and teardown deletes the `e2e-%@example.com` users. |
+| `E2E_DATABASE_URL` | Postgres URL of the database **owner** role, e.g. `postgres://<owner>:<password>@localhost:5432/orvyx`. The e2e tests read stored messages from it and teardown deletes the `e2e-%@example.com` users. |
 | `SCREEN_WIDTH`, `SCREEN_HEIGHT` | Your screen size in pixels (default 1920x1080). Playwright sizes and centres the browser window from it. |
 | `E2E_IMAGES=1` | Enables the image-upload e2e tests. They need Cloudinary credentials configured in the backend; without them uploads return 503 and the tests are skipped. |
 

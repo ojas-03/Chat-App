@@ -40,7 +40,7 @@ export class InvalidImageError extends Error {
 
 /** The chat was stopped in this window (sign-out, expiry, or another tab took over). */
 export class ClientStoppedError extends Error {
-  constructor(message = 'ChatApp has stopped in this window') {
+  constructor(message = 'Orvyx has stopped in this window') {
     super(message)
     this.name = 'ClientStoppedError'
   }
