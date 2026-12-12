@@ -112,6 +112,14 @@ export class AuthSession {
     this.events = new Emitter<AuthEvents>()
   }
 
+  /**
+   * Stops refreshing without logging out (another tab now runs the app and owns the refresh
+   * cookie); a refresh in flight is discarded. `restore()` resumes.
+   */
+  suspend(): void {
+    this.clear()
+  }
+
   private async authenticate(path: string, body: unknown): Promise<UserProfile> {
     const res = await this.fetchFn(this.baseUrl + path, {
       method: 'POST',

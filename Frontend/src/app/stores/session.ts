@@ -14,7 +14,7 @@ export type SessionStatus =
   'loading' | 'signedOut' | 'settingUpKeys' | 'ready' | 'otherTab' | 'staleDevice'
 
 export type SessionDeps = {
-  auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired'>
+  auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired' | 'suspend'>
   acquireTab: (onLost: () => void, steal?: boolean) => Promise<'acquired' | 'busy'>
   startClient: (user: UserProfile) => Promise<ChatClient>
   /** Deletes a user's local database when there is no client to do it. */
@@ -78,10 +78,13 @@ export function createSessionStore(deps: SessionDeps) {
       void dropClient()
     })
 
+    // Another tab took over: it now refreshes the shared cookie, so this one must stop doing so.
     async function onLost() {
       holdsLock = false
+      acceptExpiry = false
       epoch++
       status.value = 'otherTab'
+      deps.auth.suspend()
       await dropClient()
     }
 
@@ -151,13 +154,22 @@ export function createSessionStore(deps: SessionDeps) {
       await startClient(profile, gen)
     }
 
+    /** False (and the "open in another window" screen) when another tab runs ChatApp. */
+    async function lockForSignIn(): Promise<boolean> {
+      if (await ensureLock()) return true
+      status.value = 'otherTab'
+      return false
+    }
+
     async function signIn(email: string, password: string) {
+      if (!(await lockForSignIn())) return
       const profile = await deps.auth.login(email, password)
       acceptExpiry = true
       await startClient(profile, ++epoch)
     }
 
     async function register(email: string, fullName: string, password: string) {
+      if (!(await lockForSignIn())) return
       const profile = await deps.auth.register(email, fullName, password)
       acceptExpiry = true
       await startClient(profile, ++epoch)
@@ -171,14 +183,22 @@ export function createSessionStore(deps: SessionDeps) {
       // A device found stale has no client, but its local data must still go.
       const staleId = !c && status.value === 'staleDevice' ? user.value?.id : undefined
       client.value = null
-      if (c) await c.signOutAndWipe()
-      else {
-        await deps.auth.logout()
-        if (staleId) await deps.wipeLocal(staleId)
+      try {
+        if (c) {
+          await c.signOutAndWipe().catch(async () => {
+            // Signing out must not leave history behind: log out and wipe without the client.
+            await deps.auth.logout().catch(() => {})
+            await deps.wipeLocal(c.user.id)
+          })
+        } else {
+          await deps.auth.logout().catch(() => {})
+          if (staleId) await deps.wipeLocal(staleId)
+        }
+      } finally {
+        user.value = null
+        startError.value = null
+        status.value = 'signedOut'
       }
-      user.value = null
-      startError.value = null
-      status.value = 'signedOut'
     }
 
     /** `PUT /api/users/me`; the signed-in user is replaced by the server's answer. */

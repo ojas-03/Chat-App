@@ -246,4 +246,38 @@ describe('AuthSession', () => {
       auth.dispose()
     })
   })
+
+  test('suspend stops refreshing without logging out, and restore resumes', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))
+    const expired = vi.fn<() => void>()
+    const f = fakeFetch(() => json(authBody()))
+    const auth = new AuthSession('', f.fn, Date.now)
+    auth.onExpired(expired)
+    await auth.login('a@b.c', 'pw')
+    auth.suspend()
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(f.count('/api/auth/refresh')).toBe(0)
+    expect(f.count('/api/auth/logout')).toBe(0)
+    expect(expired).not.toHaveBeenCalled()
+
+    expect((await auth.restore())?.id).toBe('u1')
+    expect(f.count('/api/auth/refresh')).toBe(1)
+    auth.dispose()
+  })
+
+  test('suspend discards a refresh in flight', async () => {
+    let release!: () => void
+    const gate = new Promise<void>((r) => (release = r))
+    const f = fakeFetch(async () => {
+      await gate
+      return json(authBody('late'))
+    })
+    const auth = new AuthSession('', f.fn)
+    const pending = auth.refresh().catch((e: unknown) => e)
+    auth.suspend()
+    release()
+    expect(await pending).toMatchObject({ status: 401 })
+    auth.dispose()
+  })
 })

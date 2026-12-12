@@ -29,6 +29,7 @@ function setup(restored: UserProfile | null) {
       return restored
     }),
     logout: vi.fn<() => Promise<void>>(async () => {}),
+    suspend: vi.fn<() => void>(),
     onExpired: (fn: () => void) => {
       expire = fn
       return () => {}
@@ -110,6 +111,7 @@ describe('session store races', () => {
         register: vi.fn<() => Promise<UserProfile>>(async () => profile),
         restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
         logout: vi.fn<() => Promise<void>>(async () => {}),
+        suspend: vi.fn<() => void>(),
         onExpired: (fn) => {
           expire = fn
           return () => {}
@@ -211,6 +213,7 @@ describe('takeover, staleness and sign-out', () => {
       register: vi.fn<() => Promise<UserProfile>>(async () => profile),
       restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
       logout: vi.fn<() => Promise<void>>(async () => {}),
+      suspend: vi.fn<() => void>(),
       onExpired: (fn: () => void) => {
         expire = fn
         return () => {}
@@ -239,6 +242,52 @@ describe('takeover, staleness and sign-out', () => {
       lost: () => lost(),
     }
   }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('losing the tab suspends auth refresh, stops the client and ignores later expiry', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.lost()
+    await settle()
+    expect(t.store.status).toBe('otherTab')
+    expect(t.auth.suspend).toHaveBeenCalledOnce()
+    expect(t.auth.logout).not.toHaveBeenCalled()
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    t.expire()
+    expect(t.store.status).toBe('otherTab')
+  })
+
+  it('useHere takes the lock and restores the session again', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.lost()
+    await settle()
+    await t.store.useHere()
+    expect(t.acquireTab).toHaveBeenLastCalledWith(expect.any(Function), true)
+    expect(t.auth.restore).toHaveBeenCalledTimes(2)
+    expect(t.store.status).toBe('ready')
+  })
+
+  it.each(['signIn', 'register'] as const)(
+    '%s takes the tab lock first and shows otherTab when another tab has it',
+    async (action) => {
+      const t = fullSetup()
+      t.acquireTab.mockResolvedValueOnce('busy')
+      if (action === 'signIn') await t.store.signIn('a@b.c', 'password')
+      else await t.store.register('a@b.c', 'A', 'password')
+      expect(t.store.status).toBe('otherTab')
+      expect(t.auth.login).not.toHaveBeenCalled()
+      expect(t.auth.register).not.toHaveBeenCalled()
+      expect(t.deps.startClient).not.toHaveBeenCalled()
+
+      const ok = fullSetup()
+      if (action === 'signIn') await ok.store.signIn('a@b.c', 'password')
+      else await ok.store.register('a@b.c', 'A', 'password')
+      expect(ok.acquireTab).toHaveBeenCalledOnce()
+      expect(ok.store.status).toBe('ready')
+    },
+  )
+
   it('a confirmed stale device stops the client; sign-out then wipes its data', async () => {
     const t = fullSetup()
     await t.store.bootstrap()
@@ -251,5 +300,16 @@ describe('takeover, staleness and sign-out', () => {
     await t.store.signOut()
     expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
     expect(t.store.status).toBe('signedOut')
+  })
+
+  it('sign-out still wipes local data and signs out when the client fails to', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.client.signOutAndWipe.mockRejectedValueOnce(new Error('blocked'))
+    await t.store.signOut()
+    expect(t.auth.logout).toHaveBeenCalledOnce()
+    expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(t.store.status).toBe('signedOut')
+    expect(t.store.user).toBeNull()
   })
 })
