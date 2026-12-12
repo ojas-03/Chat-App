@@ -23,6 +23,17 @@ function tokenTimes(token: string): { iat: number; exp: number } | null {
 }
 
 /**
+ * Thrown instead of refreshing while another tab runs the app: that tab owns the refresh cookie,
+ * and a second refresh from here would rotate it under that tab (or revoke the whole family).
+ */
+export class SessionSuspendedError extends Error {
+  constructor() {
+    super('Session is active in another tab')
+    this.name = 'SessionSuspendedError'
+  }
+}
+
+/**
  * In-memory access token with single-flight refresh. The refresh token lives in an httpOnly cookie.
  * Times the server sets are never compared with the local clock directly: the token's `iat`
  * gives the server clock offset, and its lifetime runs from the moment it was received.
@@ -37,6 +48,7 @@ export class AuthSession {
   private timer: ReturnType<typeof setTimeout> | null = null
   private inflight: Promise<void> | null = null
   private generation = 0
+  private suspended = false
   private events = new Emitter<AuthEvents>()
 
   constructor(
@@ -55,6 +67,7 @@ export class AuthSession {
 
   /** Page-load session restore: null when there is no valid refresh cookie. */
   async restore(): Promise<UserProfile | null> {
+    this.suspended = false
     try {
       await this.refresh()
     } catch (e) {
@@ -65,6 +78,7 @@ export class AuthSession {
   }
 
   refresh(): Promise<void> {
+    if (this.suspended) return Promise.reject(new SessionSuspendedError())
     if (!this.inflight) {
       const p: Promise<void> = this.doRefresh().finally(() => {
         if (this.inflight === p) this.inflight = null
@@ -114,13 +128,16 @@ export class AuthSession {
 
   /**
    * Stops refreshing without logging out (another tab now runs the app and owns the refresh
-   * cookie); a refresh in flight is discarded. `restore()` resumes.
+   * cookie); a refresh in flight is discarded, and until `restore()` or a sign-in every token
+   * request rejects with `SessionSuspendedError` without contacting the server.
    */
   suspend(): void {
     this.clear()
+    this.suspended = true
   }
 
   private async authenticate(path: string, body: unknown): Promise<UserProfile> {
+    this.suspended = false
     const res = await this.fetchFn(this.baseUrl + path, {
       method: 'POST',
       credentials: 'include',

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { AuthSession } from '../../../src/core/api/auth'
+import { AuthSession, SessionSuspendedError } from '../../../src/core/api/auth'
 import { ApiError } from '../../../src/core/api/http'
 import { authBody, fakeFetch, json, jwt } from './helpers'
 
@@ -278,6 +278,39 @@ describe('AuthSession', () => {
     auth.suspend()
     release()
     expect(await pending).toMatchObject({ status: 401 })
+    auth.dispose()
+  })
+
+  test('while suspended, token requests reject without refreshing or re-arming the timer', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))
+    const expired = vi.fn<() => void>()
+    const f = fakeFetch(() => json(authBody()))
+    const auth = new AuthSession('', f.fn, Date.now)
+    auth.onExpired(expired)
+    await auth.login('a@b.c', 'pw')
+    auth.suspend()
+    // A sync still draining in the suspended tab asks for a token.
+    await expect(auth.getAccessToken()).rejects.toBeInstanceOf(SessionSuspendedError)
+    await expect(auth.refresh()).rejects.toBeInstanceOf(SessionSuspendedError)
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(f.count('/api/auth/refresh')).toBe(0)
+    expect(expired).not.toHaveBeenCalled()
+
+    expect((await auth.restore())?.id).toBe('u1')
+    expect(f.count('/api/auth/refresh')).toBe(1)
+    await expect(auth.getAccessToken()).resolves.toBe('t1')
+    auth.dispose()
+  })
+
+  test('signing in again lifts the suspension', async () => {
+    const f = fakeFetch(() => json(authBody()))
+    const auth = new AuthSession('', f.fn)
+    await auth.login('a@b.c', 'pw')
+    auth.suspend()
+    await auth.login('a@b.c', 'pw')
+    await auth.refresh()
+    expect(f.count('/api/auth/refresh')).toBe(1)
     auth.dispose()
   })
 })
