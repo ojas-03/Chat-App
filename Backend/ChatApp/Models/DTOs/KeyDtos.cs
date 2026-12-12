@@ -1,26 +1,24 @@
+using System.ComponentModel.DataAnnotations;
+using ChatApp.Common;
+
 namespace ChatApp.Models.DTOs;
 
-public record UploadPrekeyBundleRequest(
+public sealed record UploadPrekeyBundleRequest(
+    [Required, StringLength(ValidationLimits.PublicKeyMaxLength)] string IdentityPublicKey,
+    [Required, StringLength(ValidationLimits.PublicKeyMaxLength)] string SignedPrekey,
+    [Required, StringLength(ValidationLimits.PublicKeyMaxLength)] string SignedPrekeySignature,
+    [Range(0, int.MaxValue)] int SignedPrekeyId,
+    [Required, MaxLength(ValidationLimits.MaxOneTimePrekeysPerUpload)] IReadOnlyList<OneTimePrekeyDto> OneTimePrekeys);
+
+public sealed record OneTimePrekeyDto(
+    [Range(0, int.MaxValue)] int KeyId,
+    [Required, StringLength(ValidationLimits.PublicKeyMaxLength)] string PublicKey);
+
+public sealed record PrekeyBundleResponse(
     string IdentityPublicKey,
     string SignedPrekey,
     string SignedPrekeySignature,
     int SignedPrekeyId,
-    List<OneTimePrekeyDto> OneTimePrekeys
-);
+    OneTimePrekeyDto? OneTimePrekey);
 
-public record OneTimePrekeyDto(
-    int KeyId,
-    string PublicKey
-);
-
-public record PrekeyBundleResponse(
-    string IdentityPublicKey,
-    string SignedPrekey,
-    string SignedPrekeySignature,
-    int SignedPrekeyId,
-    OneTimePrekeyDto? OneTimePrekey
-);
-
-public record PrekeyCountResponse(
-    int RemainingCount
-);
+public sealed record PrekeyCountResponse(int RemainingCount);

@@ -1,42 +1,58 @@
-namespace ChatApp.Services;
-
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
+using System.Buffers.Text;
+using System.Security.Cryptography;
 using System.Text;
+using ChatApp.Configuration;
 using ChatApp.Models.Entities;
 using ChatApp.Services.Interfaces;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
-public class JwtTokenService : IJwtTokenService
+namespace ChatApp.Services;
+
+public sealed class JwtTokenService(IOptions<JwtOptions> options, TimeProvider timeProvider) : ITokenService
 {
-    private readonly IConfiguration _configuration;
+    private readonly JwtOptions _options = options.Value;
+    private readonly SigningCredentials _signingCredentials =
+        new(options.Value.CreateSigningKey(), SecurityAlgorithms.HmacSha256);
+    private readonly JsonWebTokenHandler _handler = new();
 
-    public JwtTokenService(IConfiguration configuration)
+    public IssuedAccessToken CreateAccessToken(User user)
     {
-        _configuration = configuration;
-    }
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var expiresAt = now.Add(_options.AccessTokenLifetime);
 
-    public string GenerateToken(User user)
-    {
-        var key = new SymmetricSecurityKey(
-            Encoding.UTF8.GetBytes(_configuration["Jwt:SecretKey"]!));
-
-        var claims = new List<Claim>
+        var token = _handler.CreateToken(new SecurityTokenDescriptor
         {
-            new(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new(ClaimTypes.Email, user.Email),
-            new(ClaimTypes.Name, user.FullName)
-        };
+            Issuer = _options.Issuer,
+            Audience = _options.Audience,
+            IssuedAt = now,
+            NotBefore = now,
+            Expires = expiresAt,
+            SigningCredentials = _signingCredentials,
+            Claims = new Dictionary<string, object>
+            {
+                [JwtRegisteredClaimNames.Sub] = user.Id.ToString(),
+                [JwtRegisteredClaimNames.Email] = user.Email,
+                [JwtRegisteredClaimNames.Name] = user.FullName,
+                [JwtRegisteredClaimNames.Jti] = Guid.NewGuid().ToString(),
+            },
+        });
 
-        var credentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-        var token = new JwtSecurityToken(
-            claims: claims,
-            expires: DateTime.UtcNow.AddDays(7),
-            signingCredentials: credentials
-        );
-
-        return new JwtSecurityTokenHandler().WriteToken(token);
+        return new IssuedAccessToken(token, expiresAt);
     }
+
+    public IssuedRefreshToken CreateRefreshToken()
+    {
+        var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(64));
+        var expiresAt = timeProvider.GetUtcNow().UtcDateTime.Add(_options.RefreshTokenLifetime);
+        return new IssuedRefreshToken(token, HashRefreshToken(token), expiresAt);
+    }
+
+    /// <summary>
+    /// Refresh tokens are 512-bit random values, so a fast unsalted hash is sufficient; storing the
+    /// hash means a database leak does not leak usable tokens.
+    /// </summary>
+    public string HashRefreshToken(string token) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 }

@@ -1,25 +1,23 @@
+using System.ComponentModel.DataAnnotations;
+using ChatApp.Common;
+
 namespace ChatApp.Models.DTOs;
 
-public record RegisterRequest(
-    string Email,
-    string FullName,
-    string Password
-);
+public sealed record RegisterRequest(
+    [Required, EmailAddress, StringLength(ValidationLimits.EmailMaxLength)] string Email,
+    [Required, StringLength(ValidationLimits.FullNameMaxLength, MinimumLength = 1)] string FullName,
+    [Required, StringLength(ValidationLimits.PasswordMaxBytes, MinimumLength = ValidationLimits.PasswordMinLength)]
+    string Password);
 
-public record LoginRequest(
-    string Email,
-    string Password
-);
+public sealed record LoginRequest(
+    [Required, StringLength(ValidationLimits.EmailMaxLength)] string Email,
+    [Required, StringLength(256)] string Password);
 
-public record UpdateProfileRequest(
-    string? FullName,
-    string? ProfilePic
-);
-
-public record AuthResponse(
-    Guid Id,
-    string Email,
-    string FullName,
-    string ProfilePic,
-    string Token
-);
+/// <summary>
+/// Returned by register/login/refresh. The access token is also set as an httpOnly cookie for
+/// browsers; the refresh token is only ever sent as an httpOnly cookie scoped to /api/auth.
+/// </summary>
+public sealed record AuthResponse(
+    UserProfileResponse User,
+    string AccessToken,
+    DateTime AccessTokenExpiresAt);

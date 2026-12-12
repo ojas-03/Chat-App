@@ -1,116 +1,109 @@
-namespace ChatApp.Services;
-
-using ChatApp.Data;
+using ChatApp.Common;
+using ChatApp.Data.Configurations;
 using ChatApp.Models.DTOs;
 using ChatApp.Models.Entities;
+using ChatApp.Repositories.Interfaces;
 using ChatApp.Services.Interfaces;
-using Microsoft.EntityFrameworkCore;
 
-public class KeyService : IKeyService
+namespace ChatApp.Services;
+
+public sealed class KeyService(
+    IPrekeyRepository prekeys,
+    IUnitOfWork unitOfWork,
+    IMessageService messageService,
+    IChatNotifier notifier,
+    TimeProvider timeProvider,
+    ILogger<KeyService> logger) : IKeyService
 {
-    private readonly AppDbContext _context;
-
-    public KeyService(AppDbContext context)
+    public async Task UploadBundleAsync(
+        Guid userId, UploadPrekeyBundleRequest request, CancellationToken cancellationToken)
     {
-        _context = context;
+        if (request.OneTimePrekeys.DistinctBy(k => k.KeyId).Count() != request.OneTimePrekeys.Count)
+            throw new BadRequestException("One-time prekey ids must be unique.");
+
+        var identityChanged = false;
+
+        try
+        {
+            await unitOfWork.ExecuteInTransactionAsync(async ct =>
+            {
+                var bundle = await prekeys.GetBundleForUpdateAsync(userId, ct);
+
+                if (bundle is null)
+                {
+                    bundle = new PrekeyBundle
+                    {
+                        Id = Guid.CreateVersion7(),
+                        UserId = userId,
+                        IdentityPublicKey = request.IdentityPublicKey,
+                        SignedPrekey = request.SignedPrekey,
+                        SignedPrekeySignature = request.SignedPrekeySignature,
+                        SignedPrekeyId = request.SignedPrekeyId,
+                    };
+                    prekeys.AddBundle(bundle);
+                }
+                else
+                {
+                    identityChanged = bundle.IdentityPublicKey != request.IdentityPublicKey;
+
+                    // Prekeys signed for the old identity are useless (and their ids will be reused
+                    // by a reinstalled client), so a new identity starts from a clean slate.
+                    if (identityChanged)
+                        await prekeys.DeleteOneTimePrekeysAsync(bundle.Id, ct);
+
+                    bundle.IdentityPublicKey = request.IdentityPublicKey;
+                    bundle.SignedPrekey = request.SignedPrekey;
+                    bundle.SignedPrekeySignature = request.SignedPrekeySignature;
+                    bundle.SignedPrekeyId = request.SignedPrekeyId;
+                }
+
+                prekeys.AddOneTimePrekeys(request.OneTimePrekeys.Select(k => new OneTimePrekey
+                {
+                    Id = Guid.CreateVersion7(),
+                    BundleId = bundle.Id,
+                    KeyId = k.KeyId,
+                    PublicKey = k.PublicKey,
+                }));
+
+                await unitOfWork.SaveChangesAsync(ct);
+            }, cancellationToken);
+        }
+        catch (DuplicateKeyException ex) when (ex.ConstraintName == OneTimePrekeyConfiguration.UniqueKeyIdIndex)
+        {
+            throw new ConflictException("One or more one-time prekey ids have already been uploaded.", ex);
+        }
+        catch (DuplicateKeyException ex)
+        {
+            throw new ConflictException("The prekey bundle was modified concurrently. Please retry.", ex);
+        }
+
+        if (identityChanged)
+        {
+            logger.LogInformation("User {UserId} published a new identity key", userId);
+            var partners = await messageService.GetConversationPartnerIdsAsync(userId, cancellationToken);
+            await notifier.IdentityKeyChangedAsync(userId, partners.ToList());
+        }
     }
 
-    public async Task UploadBundleAsync(Guid userId, UploadPrekeyBundleRequest request)
+    public async Task<PrekeyBundleResponse> FetchBundleAsync(Guid targetUserId, CancellationToken cancellationToken)
     {
-        // Check if user already has a bundle — upsert
-        var existingBundle = await _context.PrekeyBundles
-            .Include(b => b.OneTimePrekeys)
-            .FirstOrDefaultAsync(b => b.UserId == userId);
+        var bundle = await prekeys.GetBundleAsync(targetUserId, cancellationToken)
+                     ?? throw new NotFoundException("No prekey bundle found for this user.");
 
-        if (existingBundle != null)
-        {
-            // Update existing bundle
-            existingBundle.IdentityPublicKey = request.IdentityPublicKey;
-            existingBundle.SignedPrekey = request.SignedPrekey;
-            existingBundle.SignedPrekeySignature = request.SignedPrekeySignature;
-            existingBundle.SignedPrekeyId = request.SignedPrekeyId;
+        var oneTimePrekey = await prekeys.ConsumeOneTimePrekeyAsync(
+            bundle.Id, timeProvider.GetUtcNow().UtcDateTime, cancellationToken);
 
-            // Add new one-time prekeys (don't remove existing unconsumed ones)
-            foreach (var otp in request.OneTimePrekeys)
-            {
-                existingBundle.OneTimePrekeys.Add(new OneTimePrekey
-                {
-                    BundleId = existingBundle.Id,
-                    KeyId = otp.KeyId,
-                    PublicKey = otp.PublicKey,
-                    IsConsumed = false
-                });
-            }
-        }
-        else
-        {
-            // Create new bundle
-            var bundle = new PrekeyBundle
-            {
-                UserId = userId,
-                IdentityPublicKey = request.IdentityPublicKey,
-                SignedPrekey = request.SignedPrekey,
-                SignedPrekeySignature = request.SignedPrekeySignature,
-                SignedPrekeyId = request.SignedPrekeyId
-            };
-
-            foreach (var otp in request.OneTimePrekeys)
-            {
-                bundle.OneTimePrekeys.Add(new OneTimePrekey
-                {
-                    KeyId = otp.KeyId,
-                    PublicKey = otp.PublicKey,
-                    IsConsumed = false
-                });
-            }
-
-            _context.PrekeyBundles.Add(bundle);
-        }
-
-        await _context.SaveChangesAsync();
-    }
-
-    public async Task<PrekeyBundleResponse?> FetchBundleAsync(Guid targetUserId)
-    {
-        var bundle = await _context.PrekeyBundles
-            .Include(b => b.OneTimePrekeys.Where(o => !o.IsConsumed))
-            .FirstOrDefaultAsync(b => b.UserId == targetUserId);
-
-        if (bundle == null)
-            return null;
-
-        // Atomically consume one OTP
-        OneTimePrekeyDto? consumedOtp = null;
-        var availableOtp = bundle.OneTimePrekeys.FirstOrDefault();
-
-        if (availableOtp != null)
-        {
-            availableOtp.IsConsumed = true;
-            availableOtp.ConsumedAt = DateTime.UtcNow;
-            consumedOtp = new OneTimePrekeyDto(availableOtp.KeyId, availableOtp.PublicKey);
-            await _context.SaveChangesAsync();
-        }
+        if (oneTimePrekey is null)
+            logger.LogInformation("User {UserId} has no one-time prekeys left", targetUserId);
 
         return new PrekeyBundleResponse(
             bundle.IdentityPublicKey,
             bundle.SignedPrekey,
             bundle.SignedPrekeySignature,
             bundle.SignedPrekeyId,
-            consumedOtp
-        );
+            oneTimePrekey);
     }
 
-    public async Task<PrekeyCountResponse> GetPrekeyCountAsync(Guid userId)
-    {
-        var bundle = await _context.PrekeyBundles
-            .FirstOrDefaultAsync(b => b.UserId == userId);
-
-        if (bundle == null)
-            return new PrekeyCountResponse(0);
-
-        var count = await _context.OneTimePrekeys
-            .CountAsync(o => o.BundleId == bundle.Id && !o.IsConsumed);
-
-        return new PrekeyCountResponse(count);
-    }
+    public async Task<PrekeyCountResponse> GetPrekeyCountAsync(Guid userId, CancellationToken cancellationToken) =>
+        new(await prekeys.CountUnconsumedAsync(userId, cancellationToken));
 }

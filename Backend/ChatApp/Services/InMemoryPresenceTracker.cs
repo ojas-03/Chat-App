@@ -1,82 +1,49 @@
-namespace ChatApp.Services;
-
-using System.Collections.Concurrent;
 using ChatApp.Services.Interfaces;
 
-public class InMemoryPresenceTracker : IPresenceTracker
+namespace ChatApp.Services;
+
+/// <summary>Single-instance presence store. Replace with a Redis-backed tracker before scaling out.</summary>
+public sealed class InMemoryPresenceTracker : IPresenceTracker
 {
-    private static readonly ConcurrentDictionary<Guid, HashSet<string>> _onlineUsers = new();
-    private static readonly object _lock = new();
+    private readonly Dictionary<Guid, HashSet<string>> _connections = [];
+    private readonly Lock _lock = new();
 
     public Task<bool> TrackConnectionAsync(Guid userId, string connectionId)
     {
-        bool isNewlyOnline = false;
-
         lock (_lock)
         {
-            if (_onlineUsers.TryGetValue(userId, out var connections))
+            if (_connections.TryGetValue(userId, out var connections))
             {
                 connections.Add(connectionId);
+                return Task.FromResult(false);
             }
-            else
-            {
-                _onlineUsers[userId] = new HashSet<string> { connectionId };
-                isNewlyOnline = true;
-            }
-        }
 
-        return Task.FromResult(isNewlyOnline);
+            _connections[userId] = [connectionId];
+            return Task.FromResult(true);
+        }
     }
 
     public Task<bool> UntrackConnectionAsync(Guid userId, string connectionId)
     {
-        bool isNowOffline = false;
-
         lock (_lock)
         {
-            if (_onlineUsers.TryGetValue(userId, out var connections))
-            {
-                connections.Remove(connectionId);
+            if (!_connections.TryGetValue(userId, out var connections) || !connections.Remove(connectionId))
+                return Task.FromResult(false);
 
-                if (connections.Count == 0)
-                {
-                    _onlineUsers.TryRemove(userId, out _);
-                    isNowOffline = true;
-                }
-            }
+            if (connections.Count > 0)
+                return Task.FromResult(false);
+
+            _connections.Remove(userId);
+            return Task.FromResult(true);
         }
-
-        return Task.FromResult(isNowOffline);
     }
 
-    public Task<List<Guid>> GetOnlineUsersAsync()
+    public Task<IReadOnlyList<Guid>> GetOnlineAsync(IEnumerable<Guid> userIds)
     {
-        List<Guid> onlineUserIds;
-
         lock (_lock)
         {
-            onlineUserIds = _onlineUsers.Keys.ToList();
+            IReadOnlyList<Guid> online = userIds.Distinct().Where(_connections.ContainsKey).ToList();
+            return Task.FromResult(online);
         }
-
-        return Task.FromResult(onlineUserIds);
-    }
-
-    public Task<List<string>> GetConnectionsForUserAsync(Guid userId)
-    {
-        List<string> connectionIds;
-
-        lock (_lock)
-        {
-            if (_onlineUsers.TryGetValue(userId, out var connections))
-            {
-                connectionIds = connections.ToList();
-            }
-            else
-            {
-                connectionIds = new List<string>();
-            }
-        }
-
-        return Task.FromResult(connectionIds);
     }
 }
