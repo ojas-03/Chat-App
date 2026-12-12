@@ -1,0 +1,57 @@
+## AI assistant / agent files (kept local, not part of the project)
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.superpowers/
+docs/superpowers/
+AGENTS.md
+GEMINI.md
+.gemini/
+.cursor/
+.cursorrules
+.aider*
+.copilot/
+encryption-plan.md
+FUTURE_READY_ARCHITECTURE_SPEC.md
+
+## Editors
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.user
+*.userosscache
+*.suo
+*.userprefs
+*.sln.docstates
+*.wsuo
+
+## .NET build and test output
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+TestResults/
+*.dtbcache*
+*.vsidx
+*.sqlite
+*.bin
+*.cache
+
+## NuGet packages
+*.nupkg
+packages/
+!packages/build/
+
+## Local settings and secrets (templates such as .env.example stay committed)
+appsettings.*.local.json
+appsettings.Production.json
+*.local.json
+.env
+.env.*
+!.env.example
+*.local
+
+## OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,315 @@
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { UserProfile } from '../../../src/core/api/types'
+import type { ChatClient } from '../../../src/core/chat/chatClient'
+import { StaleDeviceError } from '../../../src/core/crypto/keyManager'
+import { createSessionStore, type SessionDeps } from '../../../src/app/stores/session'
+
+const profile: UserProfile = {
+  id: 'u1',
+  email: 'a@b.c',
+  fullName: 'A',
+  profilePic: null,
+  createdAt: '2030-01-01T00:00:00Z',
+}
+
+function setup(restored: UserProfile | null) {
+  let expire = () => {}
+  const client = {
+    stop: vi.fn<() => Promise<void>>(async () => {}),
+    signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+    on: vi.fn<() => () => void>(() => () => {}),
+  }
+  const auth = {
+    login: vi.fn<() => Promise<UserProfile>>(async () => profile),
+    register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+    // Like AuthSession.restore(): a missing cookie emits `expired` and then yields null.
+    restore: vi.fn<() => Promise<UserProfile | null>>(async () => {
+      if (!restored) expire()
+      return restored
+    }),
+    logout: vi.fn<() => Promise<void>>(async () => {}),
+    suspend: vi.fn<() => void>(),
+    onExpired: (fn: () => void) => {
+      expire = fn
+      return () => {}
+    },
+  }
+  const deps: SessionDeps = {
+    auth,
+    acquireTab: vi.fn<SessionDeps['acquireTab']>(async () => 'acquired' as const),
+    startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+    wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
+  }
+  setActivePinia(createPinia())
+  return { store: createSessionStore(deps)(), client, auth, deps, expire: () => expire() }
+}
+
+describe('session store', () => {
+  beforeEach(() => setActivePinia(createPinia()))
+
+  it('ignores the expired event emitted by a restore with no cookie', async () => {
+    const { store, client } = setup(null)
+    await store.bootstrap()
+    expect(store.status).toBe('signedOut')
+    expect(client.stop).not.toHaveBeenCalled()
+  })
+
+  it('expiry after ready stops the client without wiping and signs out', async () => {
+    const { store, client, auth, expire } = setup(profile)
+    await store.bootstrap()
+    expect(store.status).toBe('ready')
+    expire()
+    expect(store.status).toBe('signedOut')
+    expect(client.stop).toHaveBeenCalledOnce()
+    expect(client.signOutAndWipe).not.toHaveBeenCalled()
+    expect(auth.logout).not.toHaveBeenCalled()
+  })
+
+  it('a device found stale at start shows staleDevice and sign-out wipes its local data', async () => {
+    const { store, auth, deps } = setup(profile)
+    vi.mocked(deps.startClient).mockRejectedValueOnce(new StaleDeviceError())
+    await store.bootstrap()
+    expect(store.status).toBe('staleDevice')
+    expect(store.startError).toBeNull()
+
+    await store.signOut()
+    expect(auth.logout).toHaveBeenCalledOnce()
+    expect(deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(store.status).toBe('signedOut')
+  })
+
+  it('signOut wipes through the client and ignores later expiry', async () => {
+    const { store, client, deps, expire } = setup(profile)
+    await store.bootstrap()
+    await store.signOut()
+    expect(client.signOutAndWipe).toHaveBeenCalledOnce()
+    expect(deps.wipeLocal).not.toHaveBeenCalled()
+    expect(store.status).toBe('signedOut')
+    expire()
+    expect(client.stop).not.toHaveBeenCalled()
+  })
+})
+
+describe('session store races', () => {
+  function raceSetup() {
+    const client = {
+      stop: vi.fn<() => Promise<void>>(async () => {}),
+      signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+      on: vi.fn<() => () => void>(() => () => {}),
+    }
+    let expire = () => {}
+    let lost = () => {}
+    const starts: ((c: ChatClient) => void)[] = []
+    const acquireTab = vi.fn<SessionDeps['acquireTab']>(async (onLost) => {
+      lost = onLost
+      return 'acquired'
+    })
+    const deps: SessionDeps = {
+      auth: {
+        login: vi.fn<() => Promise<UserProfile>>(async () => profile),
+        register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+        restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
+        logout: vi.fn<() => Promise<void>>(async () => {}),
+        suspend: vi.fn<() => void>(),
+        onExpired: (fn) => {
+          expire = fn
+          return () => {}
+        },
+      },
+      acquireTab,
+      startClient: () => new Promise<ChatClient>((resolve) => starts.push(resolve)),
+      wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
+    }
+    setActivePinia(createPinia())
+    const store = createSessionStore(deps)()
+    const finish = (i = starts.length - 1) => starts[i]!(client as unknown as ChatClient)
+    return {
+      store,
+      client,
+      deps,
+      acquireTab,
+      finish,
+      starts,
+      expire: () => expire(),
+      lost: () => lost(),
+    }
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('expiry during start leaves signedOut and stops the started client', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    expect(t.store.status).toBe('settingUpKeys')
+    t.expire()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('signedOut')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.store.client).toBeNull()
+  })
+
+  it('losing the tab lock during start leaves otherTab and stops the client', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    t.lost()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('otherTab')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+  })
+
+  it('sign-out during start wipes the client once it resolves', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    await t.store.signOut()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('signedOut')
+    expect(t.client.signOutAndWipe).toHaveBeenCalledOnce()
+    expect(t.client.stop).not.toHaveBeenCalled()
+  })
+
+  it('overlapping bootstraps keep only one client running', async () => {
+    const t = raceSetup()
+    const first = t.store.bootstrap()
+    const second = t.store.bootstrap()
+    await settle()
+    expect(t.starts).toHaveLength(1)
+    t.finish(0)
+    await Promise.all([first, second])
+    expect(t.store.status).toBe('ready')
+    expect(t.client.stop).not.toHaveBeenCalled()
+    expect(t.acquireTab).toHaveBeenCalledOnce()
+  })
+
+  it('a failing useHere takeover shows an error instead of staying in loading', async () => {
+    const t = raceSetup()
+    t.acquireTab.mockRejectedValueOnce(new Error('locks unavailable'))
+    await t.store.useHere()
+    expect(t.store.startError).toBe('locks unavailable')
+  })
+})
+
+describe('takeover, staleness and sign-out', () => {
+  function fullSetup() {
+    const handlers = new Map<string, () => void>()
+    const client = {
+      user: profile,
+      stop: vi.fn<() => Promise<void>>(async () => {}),
+      signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+      on: vi.fn<(event: string, fn: () => void) => () => void>((event, fn) => {
+        handlers.set(event, fn)
+        return () => {}
+      }),
+    }
+    let expire = () => {}
+    let lost = () => {}
+    const auth = {
+      login: vi.fn<() => Promise<UserProfile>>(async () => profile),
+      register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+      restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
+      logout: vi.fn<() => Promise<void>>(async () => {}),
+      suspend: vi.fn<() => void>(),
+      onExpired: (fn: () => void) => {
+        expire = fn
+        return () => {}
+      },
+    }
+    const acquireTab = vi.fn<SessionDeps['acquireTab']>(async (onLost) => {
+      lost = onLost
+      return 'acquired'
+    })
+    const deps: SessionDeps = {
+      auth,
+      acquireTab,
+      startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+      wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
+    }
+    setActivePinia(createPinia())
+    const store = createSessionStore(deps)()
+    return {
+      store,
+      client,
+      auth,
+      deps,
+      acquireTab,
+      emit: (event: string) => handlers.get(event)?.(),
+      expire: () => expire(),
+      lost: () => lost(),
+    }
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('losing the tab suspends auth refresh, stops the client and ignores later expiry', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.lost()
+    await settle()
+    expect(t.store.status).toBe('otherTab')
+    expect(t.auth.suspend).toHaveBeenCalledOnce()
+    expect(t.auth.logout).not.toHaveBeenCalled()
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    t.expire()
+    expect(t.store.status).toBe('otherTab')
+  })
+
+  it('useHere takes the lock and restores the session again', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.lost()
+    await settle()
+    await t.store.useHere()
+    expect(t.acquireTab).toHaveBeenLastCalledWith(expect.any(Function), true)
+    expect(t.auth.restore).toHaveBeenCalledTimes(2)
+    expect(t.store.status).toBe('ready')
+  })
+
+  it.each(['signIn', 'register'] as const)(
+    '%s takes the tab lock first and shows otherTab when another tab has it',
+    async (action) => {
+      const t = fullSetup()
+      t.acquireTab.mockResolvedValueOnce('busy')
+      if (action === 'signIn') await t.store.signIn('a@b.c', 'password')
+      else await t.store.register('a@b.c', 'A', 'password')
+      expect(t.store.status).toBe('otherTab')
+      expect(t.auth.login).not.toHaveBeenCalled()
+      expect(t.auth.register).not.toHaveBeenCalled()
+      expect(t.deps.startClient).not.toHaveBeenCalled()
+
+      const ok = fullSetup()
+      if (action === 'signIn') await ok.store.signIn('a@b.c', 'password')
+      else await ok.store.register('a@b.c', 'A', 'password')
+      expect(ok.acquireTab).toHaveBeenCalledOnce()
+      expect(ok.store.status).toBe('ready')
+    },
+  )
+
+  it('a confirmed stale device stops the client; sign-out then wipes its data', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.emit('staleDevice')
+    expect(t.store.status).toBe('staleDevice')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.store.client).toBeNull()
+    expect(t.client.signOutAndWipe).not.toHaveBeenCalled()
+
+    await t.store.signOut()
+    expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(t.store.status).toBe('signedOut')
+  })
+
+  it('sign-out still wipes local data and signs out when the client fails to', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.client.signOutAndWipe.mockRejectedValueOnce(new Error('blocked'))
+    await t.store.signOut()
+    expect(t.auth.logout).toHaveBeenCalledOnce()
+    expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(t.store.status).toBe('signedOut')
+    expect(t.store.user).toBeNull()
+  })
+})

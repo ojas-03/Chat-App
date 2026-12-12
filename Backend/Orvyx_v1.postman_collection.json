@@ -1,0 +1,295 @@
+{
+  "info": {
+    "_postman_id": "6f0c1b5e-3d1a-4a77-9d3e-5c2a7e1b9f04",
+    "name": "Orvyx v1",
+    "description": "Orvyx backend API.\n\nRun 'Auth > Register Alice' and 'Auth > Register Bob' first: they store the access tokens and user ids in collection variables, and every other request authenticates with `Authorization: Bearer {{aliceToken}}` (or bobToken).\n\nbaseUrl uses the https launch profile (`dotnet run --launch-profile https`) because the auth cookies are `Secure` and are only sent over HTTPS; Refresh and Logout rely on the refresh-token cookie Postman stores from register/login.\n\nErrors are RFC 7807 ProblemDetails (`application/problem+json`). List endpoints are cursor-paged: pass `nextCursor` back as `cursor`.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://localhost:7062" },
+    { "key": "aliceEmail", "value": "alice@example.com" },
+    { "key": "bobEmail", "value": "bob@example.com" },
+    { "key": "password", "value": "correct horse battery staple" },
+    { "key": "aliceToken", "value": "" },
+    { "key": "bobToken", "value": "" },
+    { "key": "aliceId", "value": "" },
+    { "key": "bobId", "value": "" },
+    { "key": "cursor", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Register Alice",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "if (pm.response.code === 201) {",
+            "  const body = pm.response.json();",
+            "  pm.collectionVariables.set('aliceToken', body.accessToken);",
+            "  pm.collectionVariables.set('aliceId', body.user.id);",
+            "}",
+            "pm.test('201 Created (409 if Alice already exists: use Login Alice)', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{aliceEmail}}\",\n  \"fullName\": \"Alice\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/register", "host": ["{{baseUrl}}"], "path": ["api", "auth", "register"] }
+          }
+        },
+        {
+          "name": "Register Bob",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "if (pm.response.code === 201) {",
+            "  const body = pm.response.json();",
+            "  pm.collectionVariables.set('bobToken', body.accessToken);",
+            "  pm.collectionVariables.set('bobId', body.user.id);",
+            "}",
+            "pm.test('201 Created (409 if Bob already exists: use Login Bob)', () => pm.expect(pm.response.code).to.be.oneOf([201, 409]));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{bobEmail}}\",\n  \"fullName\": \"Bob\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/register", "host": ["{{baseUrl}}"], "path": ["api", "auth", "register"] }
+          }
+        },
+        {
+          "name": "Login Alice",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "const body = pm.response.json();",
+            "pm.collectionVariables.set('aliceToken', body.accessToken);",
+            "pm.collectionVariables.set('aliceId', body.user.id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{aliceEmail}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/login", "host": ["{{baseUrl}}"], "path": ["api", "auth", "login"] }
+          }
+        },
+        {
+          "name": "Login Bob",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "const body = pm.response.json();",
+            "pm.collectionVariables.set('bobToken', body.accessToken);",
+            "pm.collectionVariables.set('bobId', body.user.id);"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{bobEmail}}\",\n  \"password\": \"{{password}}\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/auth/login", "host": ["{{baseUrl}}"], "path": ["api", "auth", "login"] }
+          }
+        },
+        {
+          "name": "Refresh (cookie)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('200 OK', () => pm.response.to.have.status(200));",
+            "const body = pm.response.json();",
+            "if (body.user.id === pm.collectionVariables.get('aliceId')) pm.collectionVariables.set('aliceToken', body.accessToken);",
+            "if (body.user.id === pm.collectionVariables.get('bobId')) pm.collectionVariables.set('bobToken', body.accessToken);"
+          ] } }],
+          "request": {
+            "description": "Uses the orvyx_refresh_token cookie from the most recent register/login/refresh. Each refresh rotates the token; replaying an old one revokes the session.",
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/auth/refresh", "host": ["{{baseUrl}}"], "path": ["api", "auth", "refresh"] }
+          }
+        },
+        {
+          "name": "Logout (cookie)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/auth/logout", "host": ["{{baseUrl}}"], "path": ["api", "auth", "logout"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+      "item": [
+        {
+          "name": "Get my profile",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/users/me", "host": ["{{baseUrl}}"], "path": ["api", "users", "me"] }
+          }
+        },
+        {
+          "name": "Update my profile",
+          "request": {
+            "description": "multipart/form-data. Send fullName, profilePic (JPEG/PNG/WebP/GIF, max 5 MB) or both. Uploads need Cloudinary credentials (user-secrets).",
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "fullName", "value": "Alice Liddell", "type": "text" },
+                { "key": "profilePic", "type": "file", "src": [], "disabled": true }
+              ]
+            },
+            "url": { "raw": "{{baseUrl}}/api/users/me", "host": ["{{baseUrl}}"], "path": ["api", "users", "me"] }
+          }
+        },
+        {
+          "name": "Search users",
+          "request": {
+            "description": "Name contains q, or email equals q. Minimum 2 characters. Never returns the caller.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/users/search?q=bob&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "users", "search"],
+              "query": [{ "key": "q", "value": "bob" }, { "key": "limit", "value": "20" }]
+            }
+          }
+        },
+        {
+          "name": "Get user by id",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/users/{{bobId}}", "host": ["{{baseUrl}}"], "path": ["api", "users", "{{bobId}}"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Messages",
+      "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+      "item": [
+        {
+          "name": "Send message (Alice to Bob)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('201 Created', () => pm.response.to.have.status(201));"
+          ] } }],
+          "request": {
+            "description": "multipart/form-data with text, image, or both. Also pushed in real time to both users over /hubs/chat (ReceiveMessage).",
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "text", "value": "Hi Bob!", "type": "text" },
+                { "key": "image", "type": "file", "src": [], "disabled": true }
+              ]
+            },
+            "url": { "raw": "{{baseUrl}}/api/messages/{{bobId}}", "host": ["{{baseUrl}}"], "path": ["api", "messages", "{{bobId}}"] }
+          }
+        },
+        {
+          "name": "Send message (Bob to Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{bobToken}}", "type": "string" }] },
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "formdata", "formdata": [{ "key": "text", "value": "Hey Alice!", "type": "text" }] },
+            "url": { "raw": "{{baseUrl}}/api/messages/{{aliceId}}", "host": ["{{baseUrl}}"], "path": ["api", "messages", "{{aliceId}}"] }
+          }
+        },
+        {
+          "name": "Get conversation with Bob (paged)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "const body = pm.response.json();",
+            "pm.collectionVariables.set('cursor', body.nextCursor || '');"
+          ] } }],
+          "request": {
+            "description": "Newest first. Run again to get the next (older) page via the stored cursor; nextCursor is null on the last page.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/messages/{{bobId}}?limit=50&cursor={{cursor}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "messages", "{{bobId}}"],
+              "query": [{ "key": "limit", "value": "50" }, { "key": "cursor", "value": "{{cursor}}" }]
+            }
+          }
+        },
+        {
+          "name": "List my conversations (sidebar)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/conversations?limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "conversations"],
+              "query": [{ "key": "limit", "value": "20" }]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "E2EE Keys",
+      "item": [
+        {
+          "name": "Upload Bob's prekey bundle",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{bobToken}}", "type": "string" }] },
+            "description": "Up to 100 one-time prekeys per upload; key ids must be unique (409 if already uploaded). A new identityPublicKey replaces all old one-time prekeys and sends IdentityKeyChanged to Bob's chat partners.",
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identityPublicKey\": \"BASE64_IDENTITY_KEY\",\n  \"signedPrekey\": \"BASE64_SIGNED_PREKEY\",\n  \"signedPrekeySignature\": \"BASE64_SIGNATURE\",\n  \"signedPrekeyId\": 1,\n  \"oneTimePrekeys\": [\n    { \"keyId\": 1, \"publicKey\": \"BASE64_OTP_1\" },\n    { \"keyId\": 2, \"publicKey\": \"BASE64_OTP_2\" }\n  ]\n}"
+            },
+            "url": { "raw": "{{baseUrl}}/api/keys/bundle", "host": ["{{baseUrl}}"], "path": ["api", "keys", "bundle"] }
+          }
+        },
+        {
+          "name": "Fetch Bob's bundle (consumes one OTP)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/keys/bundle/{{bobId}}", "host": ["{{baseUrl}}"], "path": ["api", "keys", "bundle", "{{bobId}}"] }
+          }
+        },
+        {
+          "name": "Bob's remaining prekey count",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{bobToken}}", "type": "string" }] },
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/keys/prekey-count", "host": ["{{baseUrl}}"], "path": ["api", "keys", "prekey-count"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "item": [
+        {
+          "name": "Liveness",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/health/live", "host": ["{{baseUrl}}"], "path": ["health", "live"] }
+          }
+        },
+        {
+          "name": "Readiness (database)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/health/ready", "host": ["{{baseUrl}}"], "path": ["health", "ready"] }
+          }
+        }
+      ]
+    }
+  ]
+}
