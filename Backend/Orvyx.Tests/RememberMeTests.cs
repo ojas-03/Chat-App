@@ -32,8 +32,7 @@ public sealed class RememberMeTests(OrvyxFactory factory)
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         AssertCookies(response, expiring: false);
-        var expiresAt = await LatestRefreshTokenExpiryAsync(user.Id);
-        Assert.InRange(expiresAt, before + SessionLifetime - TimeSpan.FromMinutes(1), DateTime.UtcNow + SessionLifetime + TimeSpan.FromMinutes(1));
+        await AssertLatestTokenIsSessionAsync(user.Id, before);
     }
 
     [Fact]
@@ -64,10 +63,12 @@ public sealed class RememberMeTests(OrvyxFactory factory)
             new { email = user.Email, password = Password, rememberMe = false }, Ct);
         Assert.Equal(HttpStatusCode.OK, login.StatusCode);
 
+        var beforeRefresh = DateTime.UtcNow;
         var refresh = await client.PostAsync("/api/auth/refresh", null, Ct);
 
         Assert.Equal(HttpStatusCode.OK, refresh.StatusCode);
         AssertCookies(refresh, expiring: false);
+        await AssertLatestTokenIsSessionAsync(user.Id, beforeRefresh);
     }
 
     private Task<HttpResponseMessage> LoginAsync(object body) =>
@@ -83,11 +84,15 @@ public sealed class RememberMeTests(OrvyxFactory factory)
         }
     }
 
-    private async Task<DateTime> LatestRefreshTokenExpiryAsync(Guid userId)
+    /// <summary>The stored token, not just the cookie: Persistent is false and the lifetime is 12 hours.</summary>
+    private async Task AssertLatestTokenIsSessionAsync(Guid userId, DateTime issuedAfter)
     {
         using var scope = factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        return await db.RefreshTokens.Where(t => t.UserId == userId)
-            .OrderByDescending(t => t.CreatedAt).Select(t => t.ExpiresAt).FirstAsync(Ct);
+        var token = await db.RefreshTokens.AsNoTracking().Where(t => t.UserId == userId)
+            .OrderByDescending(t => t.CreatedAt).FirstAsync(Ct);
+        Assert.False(token.Persistent);
+        Assert.InRange(token.ExpiresAt, issuedAfter + SessionLifetime - TimeSpan.FromMinutes(1),
+            DateTime.UtcNow + SessionLifetime + TimeSpan.FromMinutes(1));
     }
 }
