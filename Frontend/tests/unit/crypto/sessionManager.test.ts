@@ -9,7 +9,12 @@ import {
 import { KeyManager } from '@/core/crypto/keyManager'
 import { DecryptError, randomBytes } from '@/core/crypto/primitives'
 import { DuplicateMessageError } from '@/core/crypto/ratchet'
-import { NoBundleError, SessionManager, StaleDeviceError } from '@/core/crypto/sessionManager'
+import {
+  NoBundleError,
+  NoSessionError,
+  SessionManager,
+  StaleDeviceError,
+} from '@/core/crypto/sessionManager'
 import { InvalidSignatureError } from '@/core/crypto/x3dh'
 import { b64u } from '@/core/encoding'
 import { deleteUserDatabase, openUserDatabase } from '@/core/storage/db'
@@ -478,6 +483,16 @@ describe('committing', () => {
     expect(parseEnvelope(env).x3dh!.opk).toBe(nextOpk)
     expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('hello bob'))
     await send(bob, alice, 'hi alice')
+  })
+
+  test('a msg envelope with no session throws NoSessionError', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    await send(alice, bob, 'hello')
+    await send(bob, alice, 'hi')
+    const msg = await alice.sm.encrypt(bob.id, text('x'))
+    await bob.sm.resetSession(alice.id)
+    await expect(bob.sm.decrypt(alice.id, msg)).rejects.toBeInstanceOf(NoSessionError)
   })
 
   test('a new outbound session runs the beforeNewSession check, and it can refuse', async () => {

@@ -1,7 +1,7 @@
 import type { MessageDto } from '../api/types'
 import { assertWithinLimit } from '../crypto/envelope'
 import { DuplicateMessageError } from '../crypto/ratchet'
-import { StaleDeviceError, type SessionManager } from '../crypto/sessionManager'
+import { NoSessionError, StaleDeviceError, type SessionManager } from '../crypto/sessionManager'
 import type { Emitter } from '../events'
 import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
@@ -28,6 +28,9 @@ export const KEY_CREATION_SKEW_MS = 5 * 60 * 1000
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 export const IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
 
+const RESTORE_NOTICE = /^Send a message to .* to restore encryption$/
+const HISTORY_PAGE = 50
+
 export class InvalidImageError extends Error {
   constructor(message: string) {
     super(message)
@@ -49,6 +52,8 @@ export type PipelineDeps = {
   hub: Pick<ChatHub, 'sendMessage'>
   /** `POST /api/messages/{receiverId}` (multipart). */
   sendImageRest(receiverId: string, msg: { text?: string; image?: Blob }): Promise<MessageDto>
+  /** A partner's name for system lines. Never rejects. */
+  displayName(userId: string): Promise<string>
   me: string
   /** When this device's keys were created, in server time (ms). */
   keysCreatedAt: number
@@ -176,11 +181,17 @@ export class MessagePipeline {
     return this.run(async () => {
       const outgoing = dto.senderId === this.deps.me
       const partnerId = outgoing ? dto.receiverId : dto.senderId
-      return this.locked(partnerId, async () => {
+      let noSession = false
+      const stored = await this.locked(partnerId, async () => {
         if (await this.deps.stores.messages.getByServerId(dto.id)) return null
         if (Date.parse(dto.createdAt) < this.cutoff) return null
-        return outgoing ? this.receiveOwn(partnerId, dto) : this.receiveIncoming(partnerId, dto)
+        if (outgoing) return this.receiveOwn(partnerId, dto)
+        const r = await this.receiveIncoming(partnerId, dto)
+        noSession = r.noSession
+        return r.stored
       })
+      if (noSession) await this.noticeNoSession(partnerId, dto.createdAt)
+      return stored
     })
   }
 
@@ -258,7 +269,10 @@ export class MessagePipeline {
   }
 
   /** Call inside the conversation lock. */
-  private async receiveIncoming(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
+  private async receiveIncoming(
+    partnerId: string,
+    dto: MessageDto,
+  ): Promise<{ stored: StoredMessage | null; noSession: boolean }> {
     const isImage = dto.imageUrl !== null
     const row: StoredMessage = {
       localId: crypto.randomUUID(),
@@ -271,7 +285,7 @@ export class MessagePipeline {
       status: 'received',
       createdAt: dto.createdAt,
     }
-    if (dto.text === null) return this.add(row)
+    if (dto.text === null) return { stored: await this.add(row), noSession: false }
 
     let committing = false
     try {
@@ -288,11 +302,40 @@ export class MessagePipeline {
       // Nothing was written, the ratchet included: the message must stay fetchable.
       if (committing) throw e
       // A re-sent copy, or a message for this account's newer device: nothing to show.
-      if (e instanceof DuplicateMessageError || e instanceof StaleDeviceError) return null
-      return this.add(row)
+      if (e instanceof DuplicateMessageError || e instanceof StaleDeviceError) {
+        return { stored: null, noSession: false }
+      }
+      return { stored: await this.add(row), noSession: e instanceof NoSessionError }
     }
     this.deps.events.emit('messageAdded', row)
-    return row
+    return { stored: row, noSession: false }
+  }
+
+  /**
+   * A partner wrote in a session this device no longer has (for example it missed their
+   * IdentityKeyChanged while offline). One line says how to recover, until a session exists again.
+   */
+  private async noticeNoSession(partnerId: string, at: string): Promise<void> {
+    const name = await this.deps.displayName(partnerId)
+    await this.locked(partnerId, async () => {
+      if (await this.restoreNoticeShown(partnerId)) return
+      await this.addSystem(partnerId, `Send a message to ${name} to restore encryption`, at)
+    })
+  }
+
+  /** True if a restore notice is newer than every message that proves a working session. */
+  private async restoreNoticeShown(partnerId: string): Promise<boolean> {
+    let before: string | undefined
+    for (;;) {
+      const page = await this.deps.stores.messages.page(partnerId, before, HISTORY_PAGE)
+      for (const m of page) {
+        if (m.kind === 'system' && RESTORE_NOTICE.test(m.body ?? '')) return true
+        // Text in either direction was encrypted or decrypted in a session.
+        if (m.kind === 'text' || (m.kind === 'image' && m.body !== undefined)) return false
+      }
+      if (page.length < HISTORY_PAGE) return false
+      before = page.at(-1)!.createdAt
+    }
   }
 
   /** Seals `row` and commits it with the session writes, in one transaction. */

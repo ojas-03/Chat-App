@@ -551,3 +551,39 @@ describe('a received message and its ratchet state are stored together', () => {
     )
   })
 })
+
+test('a message from a partner with no session here asks once to restore encryption', async () => {
+  const [alice, bob] = await pair()
+  const aliceId = alice.user.id
+  const bobId = bob.user.id
+  await alice.pipeline.sendText(bobId, 'hello')
+  await world.settle()
+  await bob.pipeline.sendText(aliceId, 'hi')
+  await world.settle()
+
+  // Bob moves to a new browser while alice is offline: she never hears IdentityKeyChanged.
+  await world.stop(alice)
+  await bob.signOutAndWipe()
+  world.clock += 1000
+  const newBob = await world.start('bob')
+  const aliceBack = await world.start('alice')
+  await world.settle()
+
+  for (const body of ['one', 'two', 'three']) await aliceBack.pipeline.sendText(bobId, body)
+  await world.settle()
+  const notice = 'Send a message to Alice to restore encryption'
+  let atBob = await chat(newBob, aliceId)
+  expect(atBob.filter((m) => m.kind === 'undecryptable')).toHaveLength(3)
+  expect(atBob.filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([notice])
+
+  // Bob writes: a new session, and alice's replies decrypt again.
+  world.clock += 1000
+  await newBob.pipeline.sendText(aliceId, 'new browser here')
+  await world.settle()
+  world.clock += 1000
+  await aliceBack.pipeline.sendText(bobId, 'welcome back')
+  await world.settle()
+  atBob = await chat(newBob, aliceId)
+  expect(atBob.at(-1)).toMatchObject({ kind: 'text', body: 'welcome back' })
+  expect(atBob.filter((m) => m.body === notice)).toHaveLength(1)
+})

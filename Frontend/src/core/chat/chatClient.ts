@@ -105,6 +105,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       sessions: this.sessions,
       hub: this.hub,
       sendImageRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
+      displayName: (id) => this.displayName(id),
       me: opts.user.id,
       keysCreatedAt,
       now: opts.serverNow ?? this.now,

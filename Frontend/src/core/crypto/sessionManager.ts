@@ -39,6 +39,14 @@ export class NoBundleError extends Error {
   }
 }
 
+/** A `msg` envelope from a partner this device has no session with (it lost or never had one). */
+export class NoSessionError extends DecryptError {
+  constructor() {
+    super()
+    this.name = 'NoSessionError'
+  }
+}
+
 const MAX_PREVIOUS = 5
 
 type Events = { identityChanged: [partnerId: string]; staleDevice: []; prekeyUsed: [] }
@@ -228,7 +236,7 @@ export class SessionManager extends Emitter<Events> {
     now: number,
   ): Promise<Opened> {
     const record = await this.stores.sessions.get(partnerId)
-    if (!record) throw new DecryptError()
+    if (!record) throw new NoSessionError()
     const all = [record.active, ...record.previous]
     return this.openExisting(record, all.keys(), header, ciphertext, now)
   }
