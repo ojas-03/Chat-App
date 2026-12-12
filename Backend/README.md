@@ -117,6 +117,9 @@ All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `n
 - **Refresh token**: random 512-bit value, stored hashed, 14 days, httpOnly cookie
   `orvyx_refresh_token` scoped to `/api/auth`. Rotated on every refresh; reusing a rotated token
   revokes the whole session (theft detection).
+- **Keep me signed in**: register and login take an optional `rememberMe` (default `true`). When
+  `false`, both cookies are browser-session cookies (no `Expires`) and the refresh token lives 12 hours
+  (`Jwt:SessionRefreshTokenLifetime`) instead of 14 days. The choice is kept across refreshes.
 - Cookies are `Secure` and `SameSite=Strict` (configurable via `AuthCookies:SameSite`), and CORS only
   allows `Cors:AllowedOrigins` (Development: `http://localhost:5173`, `http://localhost:3000`).
 

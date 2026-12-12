@@ -24,6 +24,10 @@ public sealed class JwtOptions
     [Range(typeof(TimeSpan), "01:00:00", "90.00:00:00")]
     public TimeSpan RefreshTokenLifetime { get; init; } = TimeSpan.FromDays(14);
 
+    /// <summary>Lifetime of refresh tokens issued without "Keep me signed in" (sliding, like the persistent one).</summary>
+    [Range(typeof(TimeSpan), "01:00:00", "30.00:00:00")]
+    public TimeSpan SessionRefreshTokenLifetime { get; init; } = TimeSpan.FromHours(12);
+
     public SymmetricSecurityKey CreateSigningKey() => new(Encoding.UTF8.GetBytes(SecretKey));
 }
 

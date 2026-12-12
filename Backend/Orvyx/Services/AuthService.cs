@@ -41,7 +41,7 @@ public sealed class AuthService(
             PasswordHash = passwordHasher.Hash(request.Password),
         };
         users.Add(user);
-        var result = IssueTokens(user, familyId: Guid.CreateVersion7());
+        var result = IssueTokens(user, familyId: Guid.CreateVersion7(), request.RememberMe);
 
         try
         {
@@ -73,7 +73,7 @@ public sealed class AuthService(
             throw new UnauthorizedException(InvalidCredentials);
         }
 
-        var result = IssueTokens(user, familyId: Guid.CreateVersion7());
+        var result = IssueTokens(user, familyId: Guid.CreateVersion7(), request.RememberMe);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         return result;
     }
@@ -95,7 +95,8 @@ public sealed class AuthService(
         var user = await users.GetForUpdateAsync(stored.UserId, cancellationToken)
                    ?? throw new UnauthorizedException(InvalidRefreshToken);
 
-        var result = IssueTokens(user, stored.FamilyId, out var newTokenId);
+        // The rotated token keeps the "Keep me signed in" choice made at sign-in.
+        var result = IssueTokens(user, stored.FamilyId, stored.Persistent, out var newTokenId);
 
         // Atomic compare-and-set: if a concurrent request already rotated this token, this one loses.
         if (!await refreshTokens.TryRevokeAsync(stored.Id, now, newTokenId, cancellationToken))
@@ -124,12 +125,13 @@ public sealed class AuthService(
         throw new UnauthorizedException(InvalidRefreshToken);
     }
 
-    private AuthResult IssueTokens(User user, Guid familyId) => IssueTokens(user, familyId, out _);
+    private AuthResult IssueTokens(User user, Guid familyId, bool persistent) =>
+        IssueTokens(user, familyId, persistent, out _);
 
-    private AuthResult IssueTokens(User user, Guid familyId, out Guid refreshTokenId)
+    private AuthResult IssueTokens(User user, Guid familyId, bool persistent, out Guid refreshTokenId)
     {
         var access = tokenService.CreateAccessToken(user);
-        var refresh = tokenService.CreateRefreshToken();
+        var refresh = tokenService.CreateRefreshToken(persistent);
         refreshTokenId = Guid.CreateVersion7();
 
         refreshTokens.Add(new RefreshToken
@@ -139,8 +141,10 @@ public sealed class AuthService(
             TokenHash = refresh.Hash,
             FamilyId = familyId,
             ExpiresAt = refresh.ExpiresAt,
+            Persistent = persistent,
         });
 
-        return new AuthResult(user.ToProfileResponse(), access.Token, access.ExpiresAt, refresh.Token, refresh.ExpiresAt);
+        return new AuthResult(user.ToProfileResponse(), access.Token, access.ExpiresAt, refresh.Token, refresh.ExpiresAt,
+            persistent);
     }
 }
