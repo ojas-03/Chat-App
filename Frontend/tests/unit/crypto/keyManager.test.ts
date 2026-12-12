@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import { ApiError } from '@/core/api/http'
-import { KeyManager } from '@/core/crypto/keyManager'
+import { KeyManager, StaleDeviceError } from '@/core/crypto/keyManager'
 import { verify } from '@/core/crypto/primitives'
 import { b64u, bytesEqual } from '@/core/encoding'
 import { deleteUserDatabase, openUserDatabase } from '@/core/storage/db'
@@ -24,12 +24,29 @@ beforeEach(async () => {
   server = new FakeKeyServer()
   const db = await openUserDatabase(userId)
   stores = createStores(db, await Sealer.forDatabase(db))
-  km = new KeyManager(stores, server.api(userId), () => clock)
+  km = new KeyManager(userId, stores, server.api(userId), () => clock)
 })
 
 afterEach(async () => {
   await deleteUserDatabase(userId)
+  await deleteUserDatabase(`${userId}-other`)
 })
+
+/** Another browser of the same account: its own database and a new identity, uploaded. */
+async function otherDevice(): Promise<string> {
+  const db = await openUserDatabase(`${userId}-other`)
+  const stores = createStores(db, await Sealer.forDatabase(db))
+  const other = new KeyManager(userId, stores, server.api(userId), () => clock)
+  return b64u.encode((await other.ensureKeys()).identityPublic)
+}
+
+/** Someone else fetches `count` of this user's one-time prekeys. */
+async function drain(count: number): Promise<void> {
+  const api = server.api('someone-else')
+  for (let i = 0; i < count; i++) await api.fetchBundle(userId)
+}
+
+const ownChecks = () => server.fetches.filter((f) => f.by === userId && f.target === userId)
 
 function signatureValid(req: (typeof server.uploads)[number]['req']): boolean {
   return verify(
@@ -98,6 +115,8 @@ test('topUpPrekeys uploads up to 100 when server count < 20', async () => {
 
   await km.topUpPrekeys()
   expect(server.uploads).toHaveLength(1)
+  // No upload, so no check against the server either.
+  expect(ownChecks()).toHaveLength(0)
 
   await api.fetchBundle(userId)
   await km.topUpPrekeys()
@@ -107,7 +126,9 @@ test('topUpPrekeys uploads up to 100 when server count < 20', async () => {
   const firstIds = new Set(server.uploads[0]!.req.oneTimePrekeys.map((k) => k.keyId))
   expect(req.oneTimePrekeys.some((k) => firstIds.has(k.keyId))).toBe(false)
   expect(signatureValid(req)).toBe(true)
-  expect(server.remaining(userId)).toBe(100)
+  // The identity check before the upload consumed one of our own.
+  expect(ownChecks()).toHaveLength(1)
+  expect(server.remaining(userId)).toBe(99)
 
   const last = req.oneTimePrekeys.at(-1)!
   const local = await stores.keys.takeOneTimePrekey(last.keyId)
@@ -122,7 +143,8 @@ test('concurrent top-ups never reuse prekey ids', async () => {
   // The fake server rejects a reused id with 409, so both must succeed with distinct ids.
   await Promise.all([km.topUpPrekeys(), km.topUpPrekeys()])
   expect(server.uploads).toHaveLength(2)
-  expect(server.remaining(userId)).toBe(100)
+  // 100 minus the one-time prekey the identity check consumed.
+  expect(server.remaining(userId)).toBe(99)
 })
 
 test('rotateSignedPrekeyIfDue rotates after 7 days and keeps the old key 30 days', async () => {
@@ -141,7 +163,9 @@ test('rotateSignedPrekeyIfDue rotates after 7 days and keeps the old key 30 days
   expect(rotated.identityPublicKey).toBe(server.uploads[0]!.req.identityPublicKey)
   expect(rotated.oneTimePrekeys).toEqual([])
   expect(signatureValid(rotated)).toBe(true)
-  expect(server.remaining(userId)).toBe(100)
+  // The identity check before the upload consumed one of our own one-time prekeys.
+  expect(ownChecks()).toHaveLength(1)
+  expect(server.remaining(userId)).toBe(99)
   const current = await stores.keys.getSignedPrekey(rotated.signedPrekeyId)
   expect(current && b64u.encode(current.publicKey)).toBe(rotated.signedPrekey)
   expect(await stores.keys.getSignedPrekey(firstId)).toBeDefined()
@@ -197,4 +221,69 @@ test('a failed rotation upload is retried on the next check', async () => {
   const own = await stores.keys.getOwnKeys()
   expect(server.uploads[1]!.req.signedPrekeyId).toBe(own!.signedPrekeyId)
   expect(own!.bundleUploaded).toBe(true)
+})
+
+describe('a device replaced by a newer sign-in', () => {
+  test('topUpPrekeys does not re-upload the old identity and reports StaleDeviceError', async () => {
+    await km.ensureKeys()
+    const current = await otherDevice()
+    await drain(81)
+    const uploads = server.uploads.length
+
+    await expect(km.topUpPrekeys()).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(server.uploads).toHaveLength(uploads)
+    expect(server.bundles.get(userId)?.identityPublicKey).toBe(current)
+  })
+
+  test('rotateSignedPrekeyIfDue does not re-upload the old identity', async () => {
+    await km.ensureKeys()
+    const current = await otherDevice()
+    clock = T0 + 7 * DAY
+    const uploads = server.uploads.length
+
+    await expect(km.rotateSignedPrekeyIfDue()).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(server.uploads).toHaveLength(uploads)
+    expect(server.bundles.get(userId)?.identityPublicKey).toBe(current)
+  })
+
+  test('ensureKeys does not retry a failed rotation upload over the new identity', async () => {
+    await km.ensureKeys()
+    clock = T0 + 7 * DAY
+    server.failUploads = 1
+    await expect(km.rotateSignedPrekeyIfDue()).rejects.toBeInstanceOf(ApiError)
+    const current = await otherDevice()
+    const uploads = server.uploads.length
+
+    await expect(km.ensureKeys()).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(server.uploads).toHaveLength(uploads)
+    expect(server.bundles.get(userId)?.identityPublicKey).toBe(current)
+  })
+})
+
+test('a new identity whose first upload failed still replaces the older one on retry', async () => {
+  await otherDevice()
+  server.failUploads = 1
+  await expect(km.ensureKeys()).rejects.toBeInstanceOf(ApiError)
+
+  const { identityPublic } = await km.ensureKeys()
+  expect(server.bundles.get(userId)?.identityPublicKey).toBe(b64u.encode(identityPublic))
+})
+
+test('with no bundle on the server, a top-up still uploads', async () => {
+  await km.ensureKeys()
+  server.bundles.delete(userId)
+
+  await km.topUpPrekeys()
+  expect(ownChecks()).toHaveLength(1)
+  expect(server.uploads).toHaveLength(2)
+  expect(server.remaining(userId)).toBe(100)
+})
+
+test('the own one-time prekey consumed by the check is dropped locally', async () => {
+  await km.ensureKeys()
+  await drain(81)
+  const next = server.bundles.get(userId)!.oneTimePrekeys[0]!.keyId
+
+  await km.topUpPrekeys()
+  expect(await stores.keys.takeOneTimePrekey(next)).toBeUndefined()
 })

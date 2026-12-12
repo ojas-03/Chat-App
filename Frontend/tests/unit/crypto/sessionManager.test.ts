@@ -52,7 +52,7 @@ async function party(userId: string, device = userId): Promise<Party> {
   const db = await openUserDatabase(dbName)
   const stores = createStores(db, await Sealer.forDatabase(db))
   const api = server.api(userId)
-  const km = new KeyManager(stores, api, () => clock)
+  const km = new KeyManager(userId, stores, api, () => clock)
   const { identityPublic } = await km.ensureKeys()
   const sm = new SessionManager(userId, stores, api, km, () => clock)
   const events = { identityChanged: [] as string[], staleDevice: 0, prekeyUsed: 0 }

@@ -13,6 +13,11 @@ export type OwnKeys = {
   signedPrekeyCreatedAt: number
   /** False until the server has accepted the current bundle; the upload is retried while false. */
   bundleUploaded: boolean
+  /**
+   * False until this identity first reaches the server; later uploads check that the server still
+   * holds it. Missing (records from before this field) counts as uploaded, so those are checked.
+   */
+  identityUploaded?: boolean
 }
 
 export type SessionState = RatchetState & { initEk: string }

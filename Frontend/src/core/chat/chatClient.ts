@@ -1,7 +1,7 @@
 import type { AuthSession } from '../api/auth'
 import type { Api } from '../api/endpoints'
 import type { UserProfile } from '../api/types'
-import { KeyManager, type KeysApi } from '../crypto/keyManager'
+import { KeyManager, StaleDeviceError, type KeysApi } from '../crypto/keyManager'
 import { computeSafetyNumber } from '../crypto/safetyNumber'
 import { SessionManager } from '../crypto/sessionManager'
 import { b64u } from '../encoding'
@@ -39,8 +39,14 @@ const RETRY_DELAYS_MS = [0, 2000, 5000, 10000, 30000]
 /** Backend ValidationLimits.MaxPresenceQuerySize. */
 const PRESENCE_CHUNK = 200
 const UNKNOWN_NAME = 'Your contact'
+/** How long a "not replaced" answer from the server is reused for a burst of messages. */
+const STALE_CHECK_TTL_MS = 10_000
 
 const ignore = () => {}
+/** Key maintenance may fail offline, but a confirmed replacement must surface. */
+const ignoreUnlessStale = (e: unknown) => {
+  if (e instanceof StaleDeviceError) throw e
+}
 
 /**
  * One signed-in user's chat: local stores, keys, sessions, the message pipeline and the hub.
@@ -63,6 +69,9 @@ export class ChatClient extends Emitter<ChatEvents> {
   private syncing: Promise<void> | null = null
   private syncAgain = false
   private synced = false
+  private stale = false
+  private staleCheck: { at: number; replaced: Promise<boolean> } | null = null
+  private readonly now: () => number
 
   private constructor(
     private readonly opts: ChatClientOptions,
@@ -75,6 +84,7 @@ export class ChatClient extends Emitter<ChatEvents> {
     super()
     this.user = opts.user
     this.retryDelays = opts.retryDelaysMs ?? RETRY_DELAYS_MS
+    this.now = opts.now ?? Date.now
     this.hub = opts.hubFactory()
     this.pipeline = new MessagePipeline({
       stores,
@@ -93,17 +103,20 @@ export class ChatClient extends Emitter<ChatEvents> {
     return this.state
   }
 
-  /** Opens the local database and ensures keys; the hub connects in the background. */
+  /**
+   * Opens the local database and ensures keys; the hub connects in the background. Rejects with
+   * `StaleDeviceError` when the server holds a newer identity of this account.
+   */
   static async start(opts: ChatClientOptions): Promise<ChatClient> {
     const now = opts.now ?? Date.now
     const db = await openUserDatabase(opts.user.id)
     try {
       const stores = createStores(db, await Sealer.forDatabase(db))
-      const keyManager = new KeyManager(stores, opts.api.keys, now)
+      const keyManager = new KeyManager(opts.user.id, stores, opts.api.keys, now)
       const { createdAt } = await keyManager.ensureKeys()
       // Offline, local history still opens: top-up runs again on every connect.
-      await keyManager.topUpPrekeys().catch(ignore)
-      await keyManager.rotateSignedPrekeyIfDue().catch(ignore)
+      await keyManager.topUpPrekeys().catch(ignoreUnlessStale)
+      await keyManager.rotateSignedPrekeyIfDue().catch(ignoreUnlessStale)
       const sessions = new SessionManager(opts.user.id, stores, opts.api.keys, keyManager, now)
       const client = new ChatClient(opts, db, stores, keyManager, sessions, createdAt)
       client.track(client.connect())
@@ -195,8 +208,12 @@ export class ChatClient extends Emitter<ChatEvents> {
         if (!this.stopped) this.track(this.connect())
       }),
       sessions.on('identityChanged', (id) => this.track(this.onIdentityChanged(id))),
-      sessions.on('staleDevice', () => this.emit('staleDevice')),
-      sessions.on('prekeyUsed', () => this.track(this.keyManager.topUpPrekeys())),
+      // A prekey message for another identity of this account: anyone can forge one, so it only
+      // counts once the server confirms that it holds another identity.
+      sessions.on('staleDevice', () => this.track(this.confirmStale())),
+      sessions.on('prekeyUsed', () =>
+        this.track(this.maintainKeys(this.keyManager.topUpPrekeys())),
+      ),
     )
   }
 
@@ -232,7 +249,7 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   private async syncOnce(): Promise<void> {
     try {
-      await this.keyManager.topUpPrekeys().catch(ignore)
+      await this.maintainKeys(this.keyManager.topUpPrekeys())
       const conversations = await syncAll({
         api: this.opts.api,
         stores: this.stores,
@@ -274,6 +291,37 @@ export class ChatClient extends Emitter<ChatEvents> {
     if (this.state === state) return
     this.state = state
     this.emit('connection', state)
+  }
+
+  /** Awaits key maintenance: a confirmed replacement marks this device stale, the rest is ignored. */
+  private async maintainKeys(task: Promise<void>): Promise<void> {
+    try {
+      await task
+    } catch (e) {
+      if (e instanceof StaleDeviceError) this.markStale()
+    }
+  }
+
+  /** Asks the server whether this device was replaced; one request serves a burst of messages. */
+  private async confirmStale(): Promise<void> {
+    if (this.stale) return
+    const now = this.now()
+    if (!this.staleCheck || now - this.staleCheck.at >= STALE_CHECK_TTL_MS) {
+      const replaced = this.keyManager.replacedOnServer()
+      const check = { at: now, replaced }
+      this.staleCheck = check
+      // Offline: forget the failure so the next message asks again.
+      replaced.catch(() => {
+        if (this.staleCheck === check) this.staleCheck = null
+      })
+    }
+    if (await this.staleCheck.replaced) this.markStale()
+  }
+
+  private markStale(): void {
+    if (this.stale || this.stopped) return
+    this.stale = true
+    this.emit('staleDevice')
   }
 
   private async onIdentityChanged(partnerId: string): Promise<void> {

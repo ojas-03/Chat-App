@@ -1,14 +1,18 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { ChatClient } from '@/core/chat/chatClient'
 import { InvalidImageError } from '@/core/chat/pipeline'
 import { parseEnvelope, serializeEnvelope } from '@/core/crypto/envelope'
+import { KeyManager, StaleDeviceError } from '@/core/crypto/keyManager'
 import { randomBytes } from '@/core/crypto/primitives'
 import { b64u } from '@/core/encoding'
-import { userDatabaseExists } from '@/core/storage/db'
-import type { StoredMessage } from '@/core/storage/stores'
+import { deleteUserDatabase, openUserDatabase, userDatabaseExists } from '@/core/storage/db'
+import { Sealer } from '@/core/storage/sealing'
+import { createStores, type StoredMessage } from '@/core/storage/stores'
 import { World } from '../fakes/fakeBackend'
 
 let world: World
+/** Databases of the extra browsers a test signed in on. */
+const otherBrowsers: string[] = []
 
 beforeEach(() => {
   world = new World()
@@ -16,6 +20,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await world.dispose()
+  for (const name of otherBrowsers.splice(0)) await deleteUserDatabase(name)
   vi.restoreAllMocks()
 })
 
@@ -153,21 +158,95 @@ test('a re-sent duplicate envelope is ignored without a row', async () => {
   expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['once'])
 })
 
-test('a prekey message for an older identity of this account gives no row and reports staleDevice', async () => {
-  const [alice, bob] = await pair()
-  const sent = await alice.pipeline.sendText(bob.user.id, 'first')
-  await world.settle()
-  let stale = 0
-  bob.on('staleDevice', () => (stale += 1))
+describe('stale device', () => {
+  /** Signs `userId` in on another browser: it uploads a new identity (partners are told). */
+  async function signInElsewhere(userId: string): Promise<string> {
+    const name = `${userId}-other-browser`
+    otherBrowsers.push(name)
+    const db = await openUserDatabase(name)
+    const stores = createStores(db, await Sealer.forDatabase(db))
+    const km = new KeyManager(userId, stores, world.backend.api(userId).keys, () => world.clock)
+    const { identityPublic } = await km.ensureKeys()
+    await world.settle()
+    return b64u.encode(identityPublic)
+  }
 
-  const env = parseEnvelope(sent.envelope!)
-  env.x3dh!.rik = b64u.encode(randomBytes(32))
-  const dto = world.backend.post(alice.user.id, bob.user.id, serializeEnvelope(env))
-  await world.settle()
+  /** Someone else fetches `count` of the user's one-time prekeys. */
+  async function drainPrekeys(userId: string, count: number): Promise<void> {
+    const api = world.backend.keys.api('someone-else')
+    for (let i = 0; i < count; i++) await api.fetchBundle(userId)
+  }
 
-  expect(stale).toBe(1)
-  expect(await bob.stores.messages.getByServerId(dto.id)).toBeUndefined()
-  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+  const ownChecks = (userId: string) =>
+    world.backend.keys.fetches.filter((f) => f.by === userId && f.target === userId).length
+
+  const serverIdentity = (userId: string) =>
+    world.backend.keys.bundles.get(userId)?.identityPublicKey
+
+  test('forged prekey messages with a wrong rik are dropped without staleDevice while the server has our identity', async () => {
+    const [alice, bob] = await pair()
+    const sent = await alice.pipeline.sendText(bob.user.id, 'first')
+    await world.settle()
+    let stale = 0
+    bob.on('staleDevice', () => (stale += 1))
+
+    const env = parseEnvelope(sent.envelope!)
+    env.x3dh!.rik = b64u.encode(randomBytes(32))
+    const forged = serializeEnvelope(env)
+    const dtos = [1, 2, 3].map(() => world.backend.post(alice.user.id, bob.user.id, forged))
+    await world.settle()
+
+    expect(stale).toBe(0)
+    // The burst is checked against the server once.
+    expect(ownChecks(bob.user.id)).toBe(1)
+    for (const dto of dtos) expect(await bob.stores.messages.getByServerId(dto.id)).toBeUndefined()
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+  })
+
+  test('a sign-in elsewhere and a prekey message for the new identity report staleDevice once', async () => {
+    const [alice, bob] = await pair()
+    await alice.pipeline.sendText(bob.user.id, 'first')
+    await world.settle()
+    let stale = 0
+    bob.on('staleDevice', () => (stale += 1))
+
+    const current = await signInElsewhere(bob.user.id)
+    const sent = await alice.pipeline.sendText(bob.user.id, 'for the new browser')
+    await alice.pipeline.sendText(bob.user.id, 'and another')
+    await world.settle()
+
+    expect(parseEnvelope(sent.envelope!).x3dh?.rik).toBe(current)
+    expect(stale).toBe(1)
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+  })
+
+  test('a replaced device low on prekeys reports staleDevice instead of re-uploading', async () => {
+    const [, bob] = await pair()
+    let stale = 0
+    bob.on('staleDevice', () => (stale += 1))
+    const current = await signInElsewhere(bob.user.id)
+    await drainPrekeys(bob.user.id, 81)
+    const uploads = world.backend.keys.uploads.length
+
+    world.hubs.get(bob.user.id)!.reconnect()
+    await world.settle()
+
+    expect(stale).toBe(1)
+    expect(world.backend.keys.uploads).toHaveLength(uploads)
+    expect(serverIdentity(bob.user.id)).toBe(current)
+  })
+
+  test('starting a replaced device that needs prekeys fails with StaleDeviceError', async () => {
+    await world.stop(await world.start('bob'))
+    const bobId = world.id('bob')
+    const current = await signInElsewhere(bobId)
+    await drainPrekeys(bobId, 81)
+    const uploads = world.backend.keys.uploads.length
+
+    await expect(world.start('bob')).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(world.backend.keys.uploads).toHaveLength(uploads)
+    expect(serverIdentity(bobId)).toBe(current)
+  })
 })
 
 test('undecryptable message is stored as a visible placeholder', async () => {

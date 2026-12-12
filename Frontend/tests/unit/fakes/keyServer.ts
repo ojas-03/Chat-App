@@ -13,13 +13,18 @@ export class FakeKeyServer {
   readonly bundles = new Map<string, StoredBundle>()
   /** Successful uploads, in order. */
   readonly uploads: { userId: string; req: UploadBundleRequest }[] = []
+  /** Bundle fetches, in order: who asked for whose bundle. */
+  readonly fetches: { by: string; target: string }[] = []
   /** Number of upcoming uploads that fail with a 503. */
   failUploads = 0
 
   api(userId: string): KeysApi {
     return {
       uploadBundle: async (req) => this.upload(userId, req),
-      fetchBundle: async (target) => this.fetch(target),
+      fetchBundle: async (target) => {
+        this.fetches.push({ by: userId, target })
+        return this.fetch(target)
+      },
       prekeyCount: async () => ({ remainingCount: this.remaining(userId) }),
     }
   }

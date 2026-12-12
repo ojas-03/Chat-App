@@ -11,7 +11,7 @@ import {
   type Payload,
   type X3dhHeader,
 } from './envelope'
-import type { KeyManager, KeysApi } from './keyManager'
+import { StaleDeviceError, type KeyManager, type KeysApi } from './keyManager'
 import { DecryptError, type KeyPair } from './primitives'
 import {
   DuplicateMessageError,
@@ -24,17 +24,12 @@ import {
 } from './ratchet'
 import { initiateX3dh, respondX3dh, type PrekeyBundle } from './x3dh'
 
+export { StaleDeviceError }
+
 export class NoBundleError extends Error {
   constructor(message = 'The partner has no prekey bundle') {
     super(message)
     this.name = 'NoBundleError'
-  }
-}
-
-export class StaleDeviceError extends Error {
-  constructor(message = 'This account is now active on another device') {
-    super(message)
-    this.name = 'StaleDeviceError'
   }
 }
 

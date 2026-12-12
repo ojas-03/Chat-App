@@ -15,12 +15,22 @@ const LOCK = 'keys'
 
 type OneTimePrekey = { id: number; pair: KeyPair }
 
+/** The server holds another identity for this account: it was signed in on another browser. */
+export class StaleDeviceError extends Error {
+  constructor(message = 'This account is now active on another device') {
+    super(message)
+    this.name = 'StaleDeviceError'
+  }
+}
+
 /**
  * Own identity, signed prekey and one-time prekeys. Private keys are always stored before the
  * matching public keys are uploaded, so the server never holds a key this device has lost.
  */
 export class KeyManager {
   constructor(
+    /** This account's user id: its bundle on the server is checked before re-uploading. */
+    readonly userId: string,
     private readonly stores: Stores,
     private readonly api: KeysApi,
     private readonly now: () => number = Date.now,
@@ -39,6 +49,7 @@ export class KeyManager {
           signedPrekeyId: 1,
           signedPrekeyCreatedAt: now,
           bundleUploaded: false,
+          identityUploaded: false,
         }
         await this.stores.keys.putSignedPrekey(1, generateX25519KeyPair(), now)
       }
@@ -49,6 +60,14 @@ export class KeyManager {
       }
       return { created, identityPublic: own.identity.publicKey, createdAt: own.createdAt }
     })
+  }
+
+  /**
+   * True if the server holds another identity for this account: it signed in on another browser
+   * and this device is stale. Fetching our own bundle consumes one of our one-time prekeys.
+   */
+  async replacedOnServer(): Promise<boolean> {
+    return withLock(LOCK, async () => this.replaced(await this.requireOwnKeys()))
   }
 
   /** Own identity key pair; `ensureKeys` must have run. */
@@ -103,10 +122,24 @@ export class KeyManager {
     return { own: next, prekeys }
   }
 
-  /** Uploads the current bundle (same identity, so the server appends the one-time prekeys). */
+  private async replaced(own: OwnKeys): Promise<boolean> {
+    const dto = await this.api.fetchBundle(this.userId)
+    if (!dto) return false
+    if (dto.identityPublicKey !== b64u.encode(own.identity.publicKey)) return true
+    // The server handed that one-time prekey to us: nobody will ever use it, so drop it.
+    if (dto.oneTimePrekey) await this.stores.keys.takeOneTimePrekey(dto.oneTimePrekey.keyId)
+    return false
+  }
+
+  /**
+   * Uploads the current bundle (same identity, so the server appends the one-time prekeys).
+   * Once this identity has been on the server, the upload first checks that the server still
+   * holds it: re-uploading over a newer sign-in elsewhere would take the account back.
+   */
   private async upload(own: OwnKeys, prekeys: OneTimePrekey[]): Promise<void> {
     const spk = await this.stores.keys.getSignedPrekey(own.signedPrekeyId)
     if (!spk) throw new Error('Current signed prekey is missing')
+    if (own.identityUploaded !== false && (await this.replaced(own))) throw new StaleDeviceError()
     await this.api.uploadBundle({
       identityPublicKey: b64u.encode(own.identity.publicKey),
       signedPrekey: b64u.encode(spk.publicKey),
@@ -117,6 +150,8 @@ export class KeyManager {
         publicKey: b64u.encode(k.pair.publicKey),
       })),
     })
-    if (!own.bundleUploaded) await this.stores.keys.saveOwnKeys({ ...own, bundleUploaded: true })
+    if (!own.bundleUploaded || !own.identityUploaded) {
+      await this.stores.keys.saveOwnKeys({ ...own, bundleUploaded: true, identityUploaded: true })
+    }
   }
 }
