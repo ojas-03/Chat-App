@@ -191,3 +191,65 @@ describe('session store races', () => {
     expect(t.store.startError).toBe('locks unavailable')
   })
 })
+
+describe('takeover, staleness and sign-out', () => {
+  function fullSetup() {
+    const handlers = new Map<string, () => void>()
+    const client = {
+      user: profile,
+      stop: vi.fn<() => Promise<void>>(async () => {}),
+      signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+      on: vi.fn<(event: string, fn: () => void) => () => void>((event, fn) => {
+        handlers.set(event, fn)
+        return () => {}
+      }),
+    }
+    let expire = () => {}
+    let lost = () => {}
+    const auth = {
+      login: vi.fn<() => Promise<UserProfile>>(async () => profile),
+      register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+      restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
+      logout: vi.fn<() => Promise<void>>(async () => {}),
+      onExpired: (fn: () => void) => {
+        expire = fn
+        return () => {}
+      },
+    }
+    const acquireTab = vi.fn<SessionDeps['acquireTab']>(async (onLost) => {
+      lost = onLost
+      return 'acquired'
+    })
+    const deps: SessionDeps = {
+      auth,
+      acquireTab,
+      startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+      wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
+    }
+    setActivePinia(createPinia())
+    const store = createSessionStore(deps)()
+    return {
+      store,
+      client,
+      auth,
+      deps,
+      acquireTab,
+      emit: (event: string) => handlers.get(event)?.(),
+      expire: () => expire(),
+      lost: () => lost(),
+    }
+  }
+  it('a confirmed stale device stops the client; sign-out then wipes its data', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.emit('staleDevice')
+    expect(t.store.status).toBe('staleDevice')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.store.client).toBeNull()
+    expect(t.client.signOutAndWipe).not.toHaveBeenCalled()
+
+    await t.store.signOut()
+    expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(t.store.status).toBe('signedOut')
+  })
+})

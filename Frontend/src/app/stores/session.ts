@@ -104,7 +104,10 @@ export function createSessionStore(deps: SessionDeps) {
           return
         }
         c.on('staleDevice', () => {
+          if (client.value !== c) return
+          // Confirmed by the server: stop working with the old identity. Sign-out wipes it.
           status.value = 'staleDevice'
+          void dropClient()
         })
         client.value = c
         status.value = 'ready'
@@ -164,7 +167,7 @@ export function createSessionStore(deps: SessionDeps) {
       wipeEpochs.add(epoch)
       epoch++
       const c = client.value
-      // A device found stale at start has no client, but its local data must still go.
+      // A device found stale has no client, but its local data must still go.
       const staleId = !c && status.value === 'staleDevice' ? user.value?.id : undefined
       client.value = null
       if (c) await c.signOutAndWipe()

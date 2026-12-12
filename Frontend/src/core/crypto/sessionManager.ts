@@ -83,6 +83,8 @@ export class SessionManager extends Emitter<Events> {
     private readonly keysApi: KeysApi,
     private readonly keyManager: KeyManager,
     private readonly now: () => number = Date.now,
+    /** Runs before a new outbound session is built; may throw to refuse it. */
+    private readonly beforeNewSession: () => Promise<void> = async () => {},
   ) {
     super()
   }
@@ -183,6 +185,7 @@ export class SessionManager extends Emitter<Events> {
 
   /** Builds (without saving) an initiator session from a freshly fetched, verified bundle. */
   private async startSession(partnerId: string): Promise<SessionRecord> {
+    await this.beforeNewSession()
     const dto = await this.keysApi.fetchBundle(partnerId)
     if (!dto) throw new NoBundleError()
     const bundle: PrekeyBundle = {

@@ -17,11 +17,17 @@ export class FakeKeyServer {
   readonly fetches: { by: string; target: string }[] = []
   /** Number of upcoming uploads that fail with a 503. */
   failUploads = 0
+  /** Number of upcoming bundle fetches that fail as if offline. */
+  failFetches = 0
 
   api(userId: string): KeysApi {
     return {
       uploadBundle: async (req) => this.upload(userId, req),
       fetchBundle: async (target) => {
+        if (this.failFetches > 0) {
+          this.failFetches -= 1
+          throw new TypeError('Failed to fetch')
+        }
         this.fetches.push({ by: userId, target })
         return this.fetch(target)
       },

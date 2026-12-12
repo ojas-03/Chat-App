@@ -236,6 +236,54 @@ describe('stale device', () => {
     expect(serverIdentity(bob.user.id)).toBe(current)
   })
 
+  test('a replaced browser that reloads fails to start, even with no upload due', async () => {
+    await world.stop(await world.start('bob'))
+    const bobId = world.id('bob')
+    const current = await signInElsewhere(bobId)
+    const uploads = world.backend.keys.uploads.length
+
+    await expect(world.start('bob')).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(world.backend.keys.uploads).toHaveLength(uploads)
+    expect(serverIdentity(bobId)).toBe(current)
+  })
+
+  test('an offline start check does not block the start', async () => {
+    await world.stop(await world.start('bob'))
+    world.backend.keys.failFetches = 1
+    const bob = await world.start('bob')
+    expect(world.backend.keys.failFetches).toBe(0)
+    expect(bob.connectionState).not.toBe('disconnected')
+  })
+
+  test('a replaced device refuses to start a new chat, and stops maintaining keys', async () => {
+    const [, bob] = await pair()
+    const carol = await world.start('carol')
+    await world.settle()
+    let stale = 0
+    bob.on('staleDevice', () => (stale += 1))
+    const current = await signInElsewhere(bob.user.id)
+    const carolPrekeys = world.backend.keys.remaining(carol.user.id)
+
+    await expect(bob.pipeline.sendText(carol.user.id, 'hi carol')).rejects.toBeInstanceOf(
+      StaleDeviceError,
+    )
+    expect(stale).toBe(1)
+    expect(world.backend.keys.remaining(carol.user.id)).toBe(carolPrekeys)
+    expect(world.backend.messages).toHaveLength(0)
+    expect(await bob.stores.sessions.get(carol.user.id)).toBeUndefined()
+
+    // Low on prekeys and reconnecting: a stale device neither checks nor uploads again.
+    await drainPrekeys(bob.user.id, 81)
+    const uploads = world.backend.keys.uploads.length
+    const checks = ownChecks(bob.user.id)
+    world.hubs.get(bob.user.id)!.reconnect()
+    await world.settle()
+    expect(world.backend.keys.uploads).toHaveLength(uploads)
+    expect(ownChecks(bob.user.id)).toBe(checks)
+    expect(serverIdentity(bob.user.id)).toBe(current)
+    expect(stale).toBe(1)
+  })
+
   test('starting a replaced device that needs prekeys fails with StaleDeviceError', async () => {
     await world.stop(await world.start('bob'))
     const bobId = world.id('bob')

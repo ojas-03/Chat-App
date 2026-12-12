@@ -64,10 +64,15 @@ export class KeyManager {
 
   /**
    * True if the server holds another identity for this account: it signed in on another browser
-   * and this device is stale. Fetching our own bundle consumes one of our one-time prekeys.
+   * and this device is stale. Fetching our own bundle consumes one of our one-time prekeys. An
+   * identity that never reached the server is not checked (false): what the server holds is
+   * older, and the pending upload will replace it.
    */
   async replacedOnServer(): Promise<boolean> {
-    return withLock(LOCK, async () => this.replaced(await this.requireOwnKeys()))
+    return withLock(LOCK, async () => {
+      const own = await this.requireOwnKeys()
+      return own.identityUploaded !== false && this.replaced(own)
+    })
   }
 
   /** Own identity key pair; `ensureKeys` must have run. */

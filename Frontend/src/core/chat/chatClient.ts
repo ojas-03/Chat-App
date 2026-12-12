@@ -76,13 +76,13 @@ export class ChatClient extends Emitter<ChatEvents> {
   private stale = false
   private staleCheck: { at: number; replaced: Promise<boolean> } | null = null
   private readonly now: () => number
+  readonly sessions: SessionManager
 
   private constructor(
     private readonly opts: ChatClientOptions,
     private readonly db: UserDatabase,
     readonly stores: Stores,
     private readonly keyManager: KeyManager,
-    readonly sessions: SessionManager,
     keysCreatedAt: number,
   ) {
     super()
@@ -90,14 +90,22 @@ export class ChatClient extends Emitter<ChatEvents> {
     this.retryDelays = opts.retryDelaysMs ?? RETRY_DELAYS_MS
     this.now = opts.now ?? Date.now
     this.hub = opts.hubFactory()
+    this.sessions = new SessionManager(
+      opts.user.id,
+      stores,
+      opts.api.keys,
+      keyManager,
+      this.now,
+      () => this.assertCurrent(),
+    )
     this.pipeline = new MessagePipeline({
       stores,
-      sessions,
+      sessions: this.sessions,
       hub: this.hub,
       sendImageRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
       me: opts.user.id,
       keysCreatedAt,
-      now: opts.now ?? Date.now,
+      now: this.now,
       events: this,
     })
     this.subscribe()
@@ -117,12 +125,17 @@ export class ChatClient extends Emitter<ChatEvents> {
     try {
       const stores = createStores(db, await Sealer.forDatabase(db))
       const keyManager = new KeyManager(opts.user.id, stores, opts.api.keys, now)
-      const { createdAt } = await keyManager.ensureKeys()
+      const { created, createdAt } = await keyManager.ensureKeys()
+      // A browser replaced elsewhere must not run (its first new chat would re-assert the old
+      // identity to partners), even with no upload due. Offline, it starts: the check repeats
+      // before every new outbound session and every upload.
+      if (!created && (await keyManager.replacedOnServer().catch(() => false))) {
+        throw new StaleDeviceError()
+      }
       // Offline, local history still opens: top-up runs again on every connect.
       await keyManager.topUpPrekeys().catch(ignoreUnlessStale)
       await keyManager.rotateSignedPrekeyIfDue().catch(ignoreUnlessStale)
-      const sessions = new SessionManager(opts.user.id, stores, opts.api.keys, keyManager, now)
-      const client = new ChatClient(opts, db, stores, keyManager, sessions, createdAt)
+      const client = new ChatClient(opts, db, stores, keyManager, createdAt)
       client.track(client.connect())
       return client
     } catch (e) {
@@ -231,7 +244,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       // counts once the server confirms that it holds another identity.
       sessions.on('staleDevice', () => this.track(this.confirmStale())),
       sessions.on('prekeyUsed', () =>
-        this.track(this.maintainKeys(this.keyManager.topUpPrekeys())),
+        this.track(this.maintainKeys(() => this.keyManager.topUpPrekeys())),
       ),
     )
   }
@@ -268,7 +281,7 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   private async syncOnce(): Promise<void> {
     try {
-      await this.maintainKeys(this.keyManager.topUpPrekeys())
+      await this.maintainKeys(() => this.keyManager.topUpPrekeys())
       const conversations = await syncAll({
         api: this.opts.api,
         stores: this.stores,
@@ -312,13 +325,34 @@ export class ChatClient extends Emitter<ChatEvents> {
     this.emit('connection', state)
   }
 
-  /** Awaits key maintenance: a confirmed replacement marks this device stale, the rest is ignored. */
-  private async maintainKeys(task: Promise<void>): Promise<void> {
+  /**
+   * Runs key maintenance unless this device is stale: a confirmed replacement marks it stale,
+   * other failures are ignored.
+   */
+  private async maintainKeys(task: () => Promise<void>): Promise<void> {
+    if (this.stale || this.stopped) return
     try {
-      await task
+      await task()
     } catch (e) {
       if (e instanceof StaleDeviceError) this.markStale()
     }
+  }
+
+  /**
+   * Before a new outbound session: a replaced device must not start one under its old identity
+   * (the partner would trust it again). Offline, the bundle fetch that follows decides.
+   */
+  private async assertCurrent(): Promise<void> {
+    if (this.stale) throw new StaleDeviceError()
+    let replaced: boolean
+    try {
+      replaced = await this.keyManager.replacedOnServer()
+    } catch {
+      return
+    }
+    if (!replaced) return
+    this.markStale()
+    throw new StaleDeviceError()
   }
 
   /** Asks the server whether this device was replaced; one request serves a burst of messages. */

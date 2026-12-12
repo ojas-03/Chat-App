@@ -479,4 +479,35 @@ describe('committing', () => {
     expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('hello bob'))
     await send(bob, alice, 'hi alice')
   })
+
+  test('a new outbound session runs the beforeNewSession check, and it can refuse', async () => {
+    const bob = await party('bob')
+    const db = await openUserDatabase(`sm-${run}-gated`)
+    opened.push(`sm-${run}-gated`)
+    const stores = createStores(db, await Sealer.forDatabase(db))
+    const api = server.api('gated')
+    const km = new KeyManager('gated', stores, api, () => clock)
+    await km.ensureKeys()
+    let refuse = false
+    const checks: number[] = []
+    const sm = new SessionManager(
+      'gated',
+      stores,
+      api,
+      km,
+      () => clock,
+      async () => {
+        checks.push(clock)
+        if (refuse) throw new StaleDeviceError()
+      },
+    )
+
+    refuse = true
+    await expect(sm.encrypt(bob.id, text('x'))).rejects.toBeInstanceOf(StaleDeviceError)
+    expect(server.fetches.filter((f) => f.target === bob.id)).toHaveLength(0)
+    refuse = false
+    await sm.encrypt(bob.id, text('y'))
+    await sm.encrypt(bob.id, text('z')) // existing session: no check
+    expect(checks).toHaveLength(2)
+  })
 })

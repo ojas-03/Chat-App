@@ -287,3 +287,18 @@ test('the own one-time prekey consumed by the check is dropped locally', async (
   await km.topUpPrekeys()
   expect(await stores.keys.takeOneTimePrekey(next)).toBeUndefined()
 })
+
+test('replacedOnServer compares identities, but not while this identity never reached the server', async () => {
+  await otherDevice()
+  server.failUploads = 1
+  await expect(km.ensureKeys()).rejects.toBeInstanceOf(ApiError)
+  expect(await km.replacedOnServer()).toBe(false)
+  expect(ownChecks()).toHaveLength(0)
+
+  await km.ensureKeys()
+  expect(await km.replacedOnServer()).toBe(false)
+  await deleteUserDatabase(`${userId}-other`) // a fresh browser: another new identity
+  await otherDevice()
+  expect(await km.replacedOnServer()).toBe(true)
+  expect(ownChecks()).toHaveLength(2)
+})
