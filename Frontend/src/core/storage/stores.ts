@@ -50,7 +50,9 @@ export type KeyStore = {
   saveOwnKeys(k: OwnKeys): Promise<void>
   putSignedPrekey(id: number, pair: KeyPair, createdAt: number): Promise<void>
   getSignedPrekey(id: number): Promise<KeyPair | undefined>
-  deleteSignedPrekeysOlderThan(ts: number): Promise<void>
+  retireSignedPrekey(id: number, retiredAt: number): Promise<void>
+  /** Deletes keys retired before `ts`; the current (never retired) key is always kept. */
+  deleteSignedPrekeysRetiredBefore(ts: number): Promise<void>
   putOneTimePrekeys(list: { id: number; pair: KeyPair }[]): Promise<void>
   takeOneTimePrekey(id: number): Promise<KeyPair | undefined>
 }
@@ -108,8 +110,12 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
       const row = await db.signedPrekeys.get(id)
       return row && sealer.open<KeyPair>(row.sealed)
     },
-    async deleteSignedPrekeysOlderThan(ts) {
-      await db.signedPrekeys.where('createdAt').below(ts).delete()
+    async retireSignedPrekey(id, retiredAt) {
+      await db.signedPrekeys.update(id, { retiredAt })
+    },
+    async deleteSignedPrekeysRetiredBefore(ts) {
+      // Rows without retiredAt are absent from the index, so the current key never matches.
+      await db.signedPrekeys.where('retiredAt').below(ts).delete()
     },
     async putOneTimePrekeys(list) {
       const rows = await Promise.all(

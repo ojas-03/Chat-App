@@ -183,9 +183,22 @@ describe('keys', () => {
     await stores.keys.putSignedPrekey(1, p1, 100)
     await stores.keys.putSignedPrekey(2, p2, 200)
     expect(await stores.keys.getSignedPrekey(1)).toEqual(p1)
-    await stores.keys.deleteSignedPrekeysOlderThan(150)
+    const p3 = generateX25519KeyPair()
+    await stores.keys.putSignedPrekey(3, p3, 300)
+    await stores.keys.retireSignedPrekey(1, 400)
+    await stores.keys.retireSignedPrekey(2, 500)
+
+    // Retention counts from retirement, not creation.
+    await stores.keys.deleteSignedPrekeysRetiredBefore(400)
+    expect(await stores.keys.getSignedPrekey(1)).toEqual(p1)
+    await stores.keys.deleteSignedPrekeysRetiredBefore(401)
     expect(await stores.keys.getSignedPrekey(1)).toBeUndefined()
     expect(await stores.keys.getSignedPrekey(2)).toEqual(p2)
+
+    // The current key (never retired) is kept however old it is.
+    await stores.keys.deleteSignedPrekeysRetiredBefore(Number.MAX_SAFE_INTEGER)
+    expect(await stores.keys.getSignedPrekey(2)).toBeUndefined()
+    expect(await stores.keys.getSignedPrekey(3)).toEqual(p3)
   })
 
   test('takeOneTimePrekey returns the key once', async () => {

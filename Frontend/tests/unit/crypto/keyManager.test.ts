@@ -146,16 +146,43 @@ test('rotateSignedPrekeyIfDue rotates after 7 days and keeps the old key 30 days
   expect(current && b64u.encode(current.publicKey)).toBe(rotated.signedPrekey)
   expect(await stores.keys.getSignedPrekey(firstId)).toBeDefined()
 
+  // The first key was retired at day 7, so it is kept until day 37 (created + 30 is not the rule).
   clock = T0 + 20 * DAY
   await km.rotateSignedPrekeyIfDue()
   expect(server.uploads).toHaveLength(3)
   expect(await stores.keys.getSignedPrekey(firstId)).toBeDefined()
 
-  clock = T0 + 31 * DAY
+  clock = T0 + 37 * DAY
+  await km.rotateSignedPrekeyIfDue()
+  expect(server.uploads).toHaveLength(4)
+  expect(await stores.keys.getSignedPrekey(firstId)).toBeDefined()
+
+  clock = T0 + 37 * DAY + 1
   await km.rotateSignedPrekeyIfDue()
   expect(server.uploads).toHaveLength(4)
   expect(await stores.keys.getSignedPrekey(firstId)).toBeUndefined()
   expect(await stores.keys.getSignedPrekey(rotated.signedPrekeyId)).toBeDefined()
+  const own = await stores.keys.getOwnKeys()
+  expect(await stores.keys.getSignedPrekey(own!.signedPrekeyId)).toBeDefined()
+})
+
+test('a device offline for 40 days keeps its old signed prekey for 30 days after rotating', async () => {
+  await km.ensureKeys()
+  const oldId = server.uploads[0]!.req.signedPrekeyId
+
+  clock = T0 + 40 * DAY
+  await km.rotateSignedPrekeyIfDue()
+  expect(server.uploads).toHaveLength(2)
+  expect(server.uploads[1]!.req.signedPrekeyId).not.toBe(oldId)
+  expect(await stores.keys.getSignedPrekey(oldId)).toBeDefined()
+
+  clock = T0 + 70 * DAY
+  await km.rotateSignedPrekeyIfDue()
+  expect(await stores.keys.getSignedPrekey(oldId)).toBeDefined()
+
+  clock = T0 + 70 * DAY + 1
+  await km.rotateSignedPrekeyIfDue()
+  expect(await stores.keys.getSignedPrekey(oldId)).toBeUndefined()
 })
 
 test('a failed rotation upload is retried on the next check', async () => {

@@ -18,10 +18,12 @@ import { createStores, type Stores } from '@/core/storage/stores'
 import { FakeKeyServer } from '../fakes/keyServer'
 
 const T0 = 1_800_000_000_000
+const DAY = 24 * 60 * 60 * 1000
 
 type Party = {
   id: string
   stores: Stores
+  km: KeyManager
   sm: SessionManager
   identity: string
   events: { identityChanged: string[]; staleDevice: number; prekeyUsed: number }
@@ -29,10 +31,12 @@ type Party = {
 
 let server: FakeKeyServer
 let run = 0
+let clock = T0
 let opened: string[] = []
 
 beforeEach(() => {
   run += 1
+  clock = T0
   server = new FakeKeyServer()
   opened = []
 })
@@ -48,14 +52,14 @@ async function party(userId: string, device = userId): Promise<Party> {
   const db = await openUserDatabase(dbName)
   const stores = createStores(db, await Sealer.forDatabase(db))
   const api = server.api(userId)
-  const km = new KeyManager(stores, api, () => T0)
+  const km = new KeyManager(stores, api, () => clock)
   const { identityPublic } = await km.ensureKeys()
-  const sm = new SessionManager(userId, stores, api, km, () => T0)
+  const sm = new SessionManager(userId, stores, api, km, () => clock)
   const events = { identityChanged: [] as string[], staleDevice: 0, prekeyUsed: 0 }
   sm.on('identityChanged', (p) => events.identityChanged.push(p))
   sm.on('staleDevice', () => (events.staleDevice += 1))
   sm.on('prekeyUsed', () => (events.prekeyUsed += 1))
-  return { id: userId, stores, sm, identity: b64u.encode(identityPublic), events }
+  return { id: userId, stores, km, sm, identity: b64u.encode(identityPublic), events }
 }
 
 const text = (body: string): Payload => ({ type: 'text', body })
@@ -172,6 +176,21 @@ describe('establishing sessions', () => {
     expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('no opk'))
     expect(take).not.toHaveBeenCalled()
     await send(bob, alice, 'reply')
+  })
+
+  test('a prekey message queued for a device offline 40 days decrypts after it rotates', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    const queued = await alice.sm.encrypt(bob.id, text('sent while bob was away'))
+
+    clock = T0 + 40 * DAY
+    await bob.km.rotateSignedPrekeyIfDue()
+    expect(server.bundles.get(bob.id)!.signedPrekeyId).not.toBe(parseEnvelope(queued).x3dh!.spk)
+
+    expect((await bob.sm.decrypt(alice.id, queued)).payload).toEqual(
+      text('sent while bob was away'),
+    )
+    await send(bob, alice, 'back online')
   })
 
   test('encrypt throws NoBundleError when the partner has no bundle', async () => {

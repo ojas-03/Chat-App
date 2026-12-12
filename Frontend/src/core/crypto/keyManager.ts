@@ -73,11 +73,12 @@ export class KeyManager {
       if (now - own.signedPrekeyCreatedAt >= SIGNED_PREKEY_ROTATE_MS) {
         const id = own.signedPrekeyId + 1
         await this.stores.keys.putSignedPrekey(id, generateX25519KeyPair(), now)
+        await this.stores.keys.retireSignedPrekey(own.signedPrekeyId, now)
         own = { ...own, signedPrekeyId: id, signedPrekeyCreatedAt: now, bundleUploaded: false }
         await this.stores.keys.saveOwnKeys(own)
       }
       if (!own.bundleUploaded) await this.upload(own, [])
-      await this.stores.keys.deleteSignedPrekeysOlderThan(now - SIGNED_PREKEY_KEEP_MS)
+      await this.stores.keys.deleteSignedPrekeysRetiredBefore(now - SIGNED_PREKEY_KEEP_MS)
     })
   }
 

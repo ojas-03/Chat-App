@@ -3,7 +3,13 @@ import type { Sealed } from './sealing'
 
 export type MetaRow = { key: string; value: CryptoKey }
 export type OwnKeysRow = { id: 'own'; sealed: Sealed }
-export type SignedPrekeyRow = { id: number; createdAt: number; sealed: Sealed }
+export type SignedPrekeyRow = {
+  id: number
+  createdAt: number
+  /** Set when a newer signed prekey replaces this one; the current key has none. */
+  retiredAt?: number
+  sealed: Sealed
+}
 export type OneTimePrekeyRow = { id: number; sealed: Sealed }
 export type SessionRow = { partnerId: string; sealed: Sealed }
 export type IdentityRow = { partnerId: string; sealed: Sealed }
@@ -39,7 +45,7 @@ export async function openUserDatabase(userId: string): Promise<UserDatabase> {
   db.version(1).stores({
     meta: 'key',
     ownKeys: 'id',
-    signedPrekeys: 'id, createdAt',
+    signedPrekeys: 'id, retiredAt',
     oneTimePrekeys: 'id',
     sessions: 'partnerId',
     identities: 'partnerId',
