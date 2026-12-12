@@ -37,3 +37,5 @@ Thumbs.db
 ## Other files
 encryption-plan.md
 FUTURE_READY_ARCHITECTURE_SPEC.md
+# Frontend local env
+Frontend/.env*.local
