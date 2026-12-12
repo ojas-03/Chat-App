@@ -1,0 +1,147 @@
+# ChatApp backend
+
+ASP.NET Core 10 Web API + SignalR, PostgreSQL via EF Core, Cloudinary for images.
+
+## Layout
+
+```
+ChatApp/
+  Controllers/      HTTP endpoints (thin: bind, validate, call a service)
+  Hubs/             SignalR hub, real-time notifier, hub error filter
+  Services/         Business logic (auth, users, messages, E2EE keys), token/password/image services
+  Repositories/     Data access per aggregate + IUnitOfWork (SaveChanges, transactions)
+  Data/             AppDbContext, entity configurations, migrations, timestamp interceptor
+  Models/           Entities and request/response DTOs
+  Common/           Exceptions, global error handler, cursors, validation limits
+  Configuration/    Strongly typed, validated options
+  Startup/          Service registration (persistence, auth, rate limiting, CORS)
+ChatApp.Tests/      Integration tests (real PostgreSQL, in-memory server, SignalR client)
+```
+
+Request flow: controller/hub → service → repository → `AppDbContext`. Services never touch
+`DbContext` directly; repositories never call `SaveChanges` (except operations documented as
+"executes immediately", which are single atomic SQL statements).
+
+## Local setup
+
+Prerequisites: .NET SDK 10 (pinned in `global.json`), PostgreSQL 14+.
+
+### 1. Database
+
+Two roles: an owner that runs migrations, and a runtime role that can only read/write rows.
+
+```sql
+-- as postgres
+CREATE ROLE chatapp LOGIN CREATEDB PASSWORD '<owner-password>';
+CREATE ROLE chatapp_app LOGIN PASSWORD '<app-password>';
+CREATE DATABASE chatapp OWNER chatapp;
+
+-- connected to the chatapp database, as postgres
+REVOKE ALL ON DATABASE chatapp FROM PUBLIC;
+GRANT CONNECT ON DATABASE chatapp TO chatapp_app;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+SET ROLE chatapp;
+CREATE SCHEMA chatapp AUTHORIZATION chatapp;
+GRANT USAGE ON SCHEMA chatapp TO chatapp_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE chatapp IN SCHEMA chatapp GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO chatapp_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE chatapp IN SCHEMA chatapp GRANT USAGE, SELECT ON SEQUENCES TO chatapp_app;
+```
+
+### 2. Secrets (never in appsettings)
+
+From `Backend/ChatApp`:
+
+```bash
+dotnet user-secrets set "ConnectionStrings:DefaultConnection"   "Host=localhost;Port=5432;Database=chatapp;Username=chatapp_app;Password=<app-password>;Search Path=chatapp"
+dotnet user-secrets set "ConnectionStrings:MigrationConnection" "Host=localhost;Port=5432;Database=chatapp;Username=chatapp;Password=<owner-password>;Search Path=chatapp"
+dotnet user-secrets set "Jwt:SecretKey" "<random string, at least 32 characters>"
+# Optional locally (uploads return 503 without them); required outside Development:
+dotnet user-secrets set "Cloudinary:CloudName" "..."
+dotnet user-secrets set "Cloudinary:ApiKey" "..."
+dotnet user-secrets set "Cloudinary:ApiSecret" "..."
+```
+
+In other environments use environment variables, e.g. `ConnectionStrings__DefaultConnection`,
+`Jwt__SecretKey`, `Cors__AllowedOrigins__0`. The app refuses to start if the connection string or
+JWT secret is missing or the secret is shorter than 32 characters.
+
+### 3. Migrate and run
+
+```bash
+cd Backend
+dotnet tool restore                        # installs dotnet-ef (local tool)
+cd ChatApp
+dotnet ef database update                  # runs as the owner role (MigrationConnection)
+dotnet run --launch-profile https          # https://localhost:7062, http://localhost:5248
+```
+
+Add a migration after changing entities: `dotnet ef migrations add <Name> -o Data/Migrations`.
+
+### 4. Tests
+
+```bash
+cd Backend
+dotnet test --project ChatApp.Tests/ChatApp.Tests.csproj
+```
+
+The tests create and migrate a separate `chatapp_test` database using `MigrationConnection` (or
+`ChatAppTests:ConnectionString` if set), so they never touch your dev data.
+
+## API
+
+All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `nextCursor` back as
+`cursor`; `null` means no more pages. A Postman collection is in `ChatApp_v1.postman_collection.json`.
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/api/auth/register` | – | JSON `{email, fullName, password}` → 201 `AuthResponse` |
+| POST | `/api/auth/login` | – | JSON `{email, password}` → `AuthResponse` |
+| POST | `/api/auth/refresh` | refresh cookie | Rotates the refresh token, returns a new access token |
+| POST | `/api/auth/logout` | refresh cookie | Revokes the refresh token, clears cookies → 204 |
+| GET | `/api/users/me` | ✓ | Own profile (includes email) |
+| PUT | `/api/users/me` | ✓ | multipart `fullName` and/or `profilePic` |
+| GET | `/api/users/search?q=&limit=` | ✓ | Name contains / exact email; min 2 chars |
+| GET | `/api/users/{id}` | ✓ | Public summary (no email) |
+| GET | `/api/conversations?cursor=&limit=` | ✓ | Chat partners, most recent first (sidebar) |
+| GET | `/api/messages/{userId}?cursor=&limit=` | ✓ | Conversation history, newest first |
+| POST | `/api/messages/{receiverId}` | ✓ | multipart `text` and/or `image` → 201 |
+| POST | `/api/keys/bundle` | ✓ | Upload identity key, signed prekey, ≤100 one-time prekeys → 204 |
+| GET | `/api/keys/bundle/{userId}` | ✓ | Fetch bundle; atomically consumes one one-time prekey |
+| GET | `/api/keys/prekey-count` | ✓ | Remaining one-time prekeys for the caller |
+| GET | `/health/live`, `/health/ready` | – | Liveness / database readiness |
+
+### Authentication
+
+- **Access token**: JWT (HS256, 15 min). Sent as `Authorization: Bearer …` by native clients, or
+  read from the httpOnly `chatapp_access_token` cookie by browsers. The header wins if both are sent.
+- **Refresh token**: random 512-bit value, stored hashed, 14 days, httpOnly cookie
+  `chatapp_refresh_token` scoped to `/api/auth`. Rotated on every refresh; reusing a rotated token
+  revokes the whole session (theft detection).
+- Cookies are `Secure` and `SameSite=Strict` (configurable via `AuthCookies:SameSite`), and CORS only
+  allows `Cors:AllowedOrigins` (Development: `http://localhost:5173`, `http://localhost:3000`).
+
+### Real time: `/hubs/chat` (SignalR)
+
+Connect with the access token (`accessTokenFactory`; it is sent as `access_token` in the query
+string for WebSockets).
+
+| Direction | Name | Payload |
+|---|---|---|
+| client → server | `SendMessage(receiverId, text)` | Returns the stored `MessageResponse`. Images go through REST. |
+| client → server | `GetOnlineUsers(userIds[])` | Returns which of them are online (chat partners only, ≤ 200) |
+| server → client | `ReceiveMessage(message)` | To receiver and all of the sender's devices |
+| server → client | `UserOnline(userId)` / `UserOffline(userId)` | To chat partners only |
+| server → client | `IdentityKeyChanged(userId)` | A partner published a new identity key |
+
+### Rate limits (per window, default 1 minute)
+
+Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Everything else: 300 per user (or IP).
+Exceeding returns 429 with `Retry-After`. Configure under `RateLimiting`.
+
+## Known limits before multi-instance deployment
+
+- Presence is in memory, and SignalR has no backplane: run a single instance until both move to Redis.
+- Rate limiting keys on the client IP, so behind a reverse proxy configure forwarded headers first.
+- Chat images are public Cloudinary URLs; switch to authenticated delivery if images must be private.
+- Messages are stored as sent. End-to-end encryption needs to happen in the clients (the server only
+  distributes public keys).
