@@ -342,7 +342,10 @@ let worlds = 0
 
 /** Users on one FakeBackend with their ChatClients; `dispose` stops them and deletes their dbs. */
 export class World {
+  /** Server time. */
   clock = 1_800_000_000_000
+  /** How far the clients' local clocks are ahead of the server (ms; negative: behind). */
+  skewMs = 0
   readonly backend = new FakeBackend(() => this.clock)
   readonly hubs = new Map<string, FakeHub>()
   readonly logouts: string[] = []
@@ -370,7 +373,8 @@ export class World {
         this.hubs.set(id, hub)
         return hub
       },
-      now: () => this.clock,
+      now: () => this.clock + this.skewMs,
+      serverNow: () => this.clock,
       retryDelaysMs: [1],
       ...opts,
     })

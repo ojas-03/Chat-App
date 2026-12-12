@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { AuthSession } from '../../../src/core/api/auth'
 import { ApiError } from '../../../src/core/api/http'
-import { authBody, fakeFetch, json } from './helpers'
+import { authBody, fakeFetch, json, jwt } from './helpers'
 
 afterEach(() => vi.useRealTimers())
 
@@ -198,5 +198,52 @@ describe('AuthSession', () => {
         auth.dispose()
       })
     }
+  })
+
+  describe.each([
+    ['10 minutes fast', 10 * 60_000],
+    ['10 minutes slow', -10 * 60_000],
+  ])('with a local clock %s', (_name, skew) => {
+    const server = Date.parse('2030-01-01T00:00:00Z')
+    const LIFETIME = 15 * 60_000
+
+    /** Tokens issued at the server's current time, which runs `skew` behind the local clock. */
+    function session() {
+      let n = 0
+      const f = fakeFetch(() => {
+        const iat = Date.now() - skew
+        const body = authBody(jwt(iat, iat + LIFETIME), new Date(iat + LIFETIME).toISOString())
+        n++
+        return json(body)
+      })
+      return { f, auth: new AuthSession('', f.fn, Date.now), count: () => n }
+    }
+
+    test('refresh runs 60 s before the token lifetime ends, by the local clock', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(server + skew)
+      const { f, auth } = session()
+      await auth.login('a@b.c', 'pw')
+      await auth.getAccessToken()
+      expect(f.count('/api/auth/refresh')).toBe(0)
+      await vi.advanceTimersByTimeAsync(14 * 60_000 - 1)
+      expect(f.count('/api/auth/refresh')).toBe(0)
+      await vi.advanceTimersByTimeAsync(2)
+      expect(f.count('/api/auth/refresh')).toBe(1)
+      // The next one is again one lifetime minus a minute later, not a storm.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(f.count('/api/auth/refresh')).toBe(1)
+      auth.dispose()
+    })
+
+    test('serverNow follows the server clock', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(server + skew)
+      const { auth } = session()
+      expect(auth.serverNow()).toBe(Date.now()) // no token yet: no estimate
+      await auth.login('a@b.c', 'pw')
+      expect(Math.abs(auth.serverNow() - server)).toBeLessThan(1000)
+      auth.dispose()
+    })
   })
 })

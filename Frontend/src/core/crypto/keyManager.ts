@@ -33,6 +33,7 @@ export class KeyManager {
     readonly userId: string,
     private readonly stores: Stores,
     private readonly api: KeysApi,
+    /** Estimated server time (ms): `createdAt` is compared with server message timestamps. */
     private readonly now: () => number = Date.now,
   ) {}
 

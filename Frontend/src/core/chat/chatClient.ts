@@ -30,6 +30,8 @@ export type ChatClientOptions = {
   auth: Pick<AuthSession, 'logout'>
   hubFactory: () => ChatHub
   now?: () => number
+  /** Estimated server time (ms), e.g. `AuthSession.serverNow`; defaults to `now`. */
+  serverNow?: () => number
   /** Waits between failed hub start attempts; the last one repeats. */
   retryDelaysMs?: readonly number[]
   /** How long `stop` waits for work in progress before closing the database. */
@@ -105,7 +107,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       sendImageRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
       me: opts.user.id,
       keysCreatedAt,
-      now: this.now,
+      now: opts.serverNow ?? this.now,
       events: this,
     })
     this.subscribe()
@@ -120,11 +122,12 @@ export class ChatClient extends Emitter<ChatEvents> {
    * `StaleDeviceError` when the server holds a newer identity of this account.
    */
   static async start(opts: ChatClientOptions): Promise<ChatClient> {
-    const now = opts.now ?? Date.now
+    const serverNow = opts.serverNow ?? opts.now ?? Date.now
     const db = await openUserDatabase(opts.user.id)
     try {
       const stores = createStores(db, await Sealer.forDatabase(db))
-      const keyManager = new KeyManager(opts.user.id, stores, opts.api.keys, now)
+      // Server time: the key creation cutoff is compared with server message timestamps.
+      const keyManager = new KeyManager(opts.user.id, stores, opts.api.keys, serverNow)
       const { created, createdAt } = await keyManager.ensureKeys()
       // A browser replaced elsewhere must not run (its first new chat would re-assert the old
       // identity to partners), even with no upload due. Offline, it starts: the check repeats

@@ -48,8 +48,9 @@ export type PipelineDeps = {
   /** `POST /api/messages/{receiverId}` (multipart). */
   sendImageRest(receiverId: string, msg: { text?: string; image?: Blob }): Promise<MessageDto>
   me: string
-  /** When this device's keys were created (ms). */
+  /** When this device's keys were created, in server time (ms). */
   keysCreatedAt: number
+  /** Estimated server time (ms), for local timestamps that sort among the server's. */
   now: () => number
   events: Pick<Emitter<ChatEvents>, 'emit'>
 }
@@ -66,7 +67,7 @@ const ignore = () => {}
  * ratchet state it consumed, so a failure loses neither: the next sync fetches it again.
  */
 export class MessagePipeline {
-  /** Messages created before this (ms) are skipped. */
+  /** Server-time messages created before this (ms) are skipped. */
   readonly cutoff: number
   /** Own messages whose hub call is in flight in this instance. */
   private readonly inFlight = new Set<string>()

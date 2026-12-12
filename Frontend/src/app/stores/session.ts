@@ -38,6 +38,7 @@ function defaultDeps(): SessionDeps {
         api,
         auth,
         hubFactory: () => createChatHub(baseUrl, () => auth.getAccessToken()),
+        serverNow: () => auth.serverNow(),
       }),
   }
 }

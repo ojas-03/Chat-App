@@ -1,3 +1,4 @@
+import { b64u, utf8 } from '../encoding'
 import { Emitter } from '../events'
 import { ApiError, readError } from './http'
 import type { AuthResponse, UserProfile } from './types'
@@ -8,10 +9,30 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1
 type FetchFn = typeof fetch
 type AuthEvents = { expired: [] }
 
-/** In-memory access token with single-flight refresh. The refresh token lives in an httpOnly cookie. */
+/** The `iat` and `exp` claims (seconds) of a JWT, read without verifying it; null if unreadable. */
+function tokenTimes(token: string): { iat: number; exp: number } | null {
+  try {
+    const claims = JSON.parse(utf8.decode(b64u.decode(token.split('.')[1] ?? ''))) as unknown
+    if (typeof claims !== 'object' || claims === null) return null
+    const { iat, exp } = claims as Record<string, unknown>
+    if (typeof iat !== 'number' || typeof exp !== 'number' || exp <= iat) return null
+    return { iat, exp }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * In-memory access token with single-flight refresh. The refresh token lives in an httpOnly cookie.
+ * Times the server sets are never compared with the local clock directly: the token's `iat`
+ * gives the server clock offset, and its lifetime runs from the moment it was received.
+ */
 export class AuthSession {
   private token: string | null = null
+  /** Local time (ms) at which the access token expires. */
   private expiresAt = 0
+  /** Server clock minus local clock (ms), estimated from the last token received. */
+  private offset = 0
   private user: UserProfile | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private inflight: Promise<void> | null = null
@@ -51,6 +72,11 @@ export class AuthSession {
       this.inflight = p
     }
     return this.inflight
+  }
+
+  /** Estimated server time (ms). */
+  serverNow(): number {
+    return this.now() + this.offset
   }
 
   async getAccessToken(): Promise<string> {
@@ -119,8 +145,18 @@ export class AuthSession {
   }
 
   private accept(auth: AuthResponse): UserProfile {
+    const receivedAt = this.now()
+    const times = tokenTimes(auth.accessToken)
+    let lifetime: number
+    if (times) {
+      this.offset = times.iat * 1000 - receivedAt
+      lifetime = (times.exp - times.iat) * 1000
+    } else {
+      // Not a readable JWT: fall back to the server's expiry, in the best server time we have.
+      lifetime = Date.parse(auth.accessTokenExpiresAt) - (receivedAt + this.offset)
+    }
     this.token = auth.accessToken
-    this.expiresAt = Date.parse(auth.accessTokenExpiresAt)
+    this.expiresAt = receivedAt + lifetime
     this.user = auth.user
     this.schedule()
     return auth.user

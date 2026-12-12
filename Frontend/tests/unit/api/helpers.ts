@@ -23,6 +23,13 @@ export function authBody(token = 't1', expiresAt = '2030-01-01T00:15:00Z') {
   }
 }
 
+/** An unsigned JWT with the given `iat`/`exp` (ms, rounded down to seconds as the server does). */
+export function jwt(iatMs: number, expMs: number): string {
+  const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url')
+  const claims = { sub: 'u1', iat: Math.floor(iatMs / 1000), exp: Math.floor(expMs / 1000) }
+  return `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}.c2ln`
+}
+
 export function fakeFetch(handler: Handler) {
   const calls: { url: string; init: RequestInit }[] = []
   const fn = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>(

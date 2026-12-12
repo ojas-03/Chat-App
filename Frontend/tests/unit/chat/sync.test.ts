@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { ChatClient } from '@/core/chat/chatClient'
 import { MessagePipeline } from '@/core/chat/pipeline'
 import { SessionManager } from '@/core/crypto/sessionManager'
@@ -328,4 +328,27 @@ test('presence: partners queried on connect, then live online/offline events', a
     [aliceId, true],
   ])
   expect(back.onlineUsers.has(bob.user.id)).toBe(true)
+})
+
+describe.each([
+  ['10 minutes fast', 10 * MINUTE],
+  ['10 minutes slow', -10 * MINUTE],
+])('with a local clock %s', (_name, skew) => {
+  test('the key cutoff uses server time', async () => {
+    world.skewMs = skew
+    const alice = await world.start('alice')
+    const bobId = world.addUser('bob')
+    const t0 = world.clock
+    // Seven minutes before bob's keys exist: encrypted for an identity bob never had.
+    const stale = world.backend.post(alice.user.id, bobId, 'too old', null, t0 - 7 * MINUTE)
+    const bob = await world.start('bob')
+    await world.settle()
+    world.clock += 1000
+    await alice.pipeline.sendText(bobId, 'fresh')
+    await world.settle()
+
+    const atBob = await chat(bob, alice.user.id)
+    expect(atBob.map((m) => [m.kind, m.body])).toEqual([['text', 'fresh']])
+    expect(await bob.stores.messages.getByServerId(stale.id)).toBeUndefined()
+  })
 })
