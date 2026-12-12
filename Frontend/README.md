@@ -22,10 +22,16 @@ Set in `.env.local` (git-ignored). Never commit real passwords.
 
 | Variable | Purpose |
 |---|---|
-| `VITE_API_BASE_URL` | Production only: base URL of the API. Leave empty in dev; the Vite proxy forwards `/api` and `/hubs` to `http://localhost:5248`. |
+| `VITE_API_BASE_URL` | Production only: base URL of the API (a trailing `/` is ignored). Leave empty in dev; the Vite proxy forwards `/api` and `/hubs` to `http://localhost:5248`. See the note below before pointing it at another site. |
 | `E2E_DATABASE_URL` | Postgres URL of the database **owner** role, e.g. `postgres://<owner>:<password>@localhost:5432/chatapp`. The e2e tests read stored messages from it and teardown deletes the `e2e-%@example.com` users. |
 | `SCREEN_WIDTH`, `SCREEN_HEIGHT` | Your screen size in pixels (default 1920x1080). Playwright sizes and centres the browser window from it. |
 | `E2E_IMAGES=1` | Enables the image-upload e2e tests. They need Cloudinary credentials configured in the backend; without them uploads return 503 and the tests are skipped. |
+
+An API on another origin must still be **same-site** with the app (for example `app.example.com`
+and `api.example.com`). The refresh cookie is `SameSite=Strict`, so a cross-site API never
+receives it and every reload signs the user out. The backend must also allow the app's origin in
+CORS with credentials, for both `/api` and the SignalR hub at `/hubs`. The simplest setup serves
+the app and the API from one origin behind a reverse proxy, as the dev server does.
 
 ## Scripts
 
@@ -71,7 +77,7 @@ Core modules:
 - Signal-style X3DH session setup and Double Ratchet, built on `@noble/curves`, `@noble/hashes` and WebCrypto.
 - The server only relays. Each message's `Message.Text` holds a versioned JSON envelope (v1) with the ciphertext and, for the first messages of a session, the X3DH header.
 - Trust on first use: a partner's identity key is pinned when first seen. A change is flagged, and the 60-digit security code can be compared out of band and marked verified.
-- Local data (keys, sessions, history) lives in IndexedDB, sealed with a non-extractable AES-GCM device key.
+- Local data (keys, sessions, history) lives in IndexedDB, sealed with a non-extractable AES-GCM device key. The browser stores that key in the same profile, so this protects the raw database files only as far as the browser protects its own key material (in Chromium, copying the whole profile copies the key too).
 - Full design: `docs/superpowers/specs/2026-12-12-chat-frontend-design.md`.
 
 ## Limits users will notice
@@ -82,3 +88,4 @@ Core modules:
 - Images are not end-to-end encrypted and are labelled as such.
 - Messages are capped at 6,000 bytes (UTF-8).
 - One active tab at a time. A second tab shows "open in another window" until you take over.
+- A contact who moves to a new browser while you are offline is not announced until they next write to you. Until then, what you send them can't be read on their new browser: they see "could not be decrypted" and a prompt to send you a message, which restores encryption for both of you.
