@@ -24,7 +24,7 @@ export type SessionDeps = {
 }
 
 function defaultDeps(): SessionDeps {
-  const baseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
+  const baseUrl = (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '')
   const auth = new AuthSession(baseUrl)
   const api = createApi(new ApiClient(baseUrl, auth))
   return {

@@ -42,6 +42,8 @@ const open = new Map<string, UserDatabase>()
 
 export async function openUserDatabase(userId: string): Promise<UserDatabase> {
   const db = new Dexie(dbName(userId)) as UserDatabase
+  // Version 1 is the first released schema. Never edit it: any change to tables, indexes or the
+  // shape of stored records needs db.version(2).stores(...).upgrade(...) migrating existing data.
   db.version(1).stores({
     meta: 'key',
     ownKeys: 'id',

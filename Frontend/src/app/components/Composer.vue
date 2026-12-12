@@ -18,6 +18,8 @@ const image = ref<File | null>(null)
 const previewUrl = ref<string | null>(null)
 const caption = ref('')
 const imageError = ref('')
+/** An image upload is in flight: a second submit (button or Enter) would upload it twice. */
+const sendingImage = ref(false)
 const captionTooLong = computed(() => payloadBodyBytes(caption.value) > MAX_PLAINTEXT_BYTES)
 const error = computed(() => imageError.value || chat.sendError)
 
@@ -61,9 +63,14 @@ function onFile(e: Event) {
 }
 
 async function submitImage() {
-  if (!image.value || captionTooLong.value) return
+  if (!image.value || captionTooLong.value || sendingImage.value) return
   imageError.value = ''
-  if (await chat.sendImage(image.value, caption.value)) clearImage()
+  sendingImage.value = true
+  try {
+    if (await chat.sendImage(image.value, caption.value)) clearImage()
+  } finally {
+    sendingImage.value = false
+  }
 }
 
 onBeforeUnmount(clearImage)
@@ -84,6 +91,7 @@ const button =
       <input
         v-model="caption"
         type="text"
+        :readonly="sendingImage"
         aria-label="Caption"
         placeholder="Add a caption (optional)"
         class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-emerald-600"
@@ -91,13 +99,14 @@ const button =
       <button
         type="submit"
         :class="[button, 'bg-emerald-600 text-white disabled:opacity-50']"
-        :disabled="captionTooLong"
+        :disabled="captionTooLong || sendingImage"
       >
         Send image
       </button>
       <button
         type="button"
         :class="[button, 'text-gray-700 hover:bg-gray-200']"
+        :disabled="sendingImage"
         @click="clearImage"
       >
         Cancel

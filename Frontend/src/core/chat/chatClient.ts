@@ -286,6 +286,8 @@ export class ChatClient extends Emitter<ChatEvents> {
   private async syncOnce(): Promise<void> {
     try {
       await this.maintainKeys(() => this.keyManager.topUpPrekeys())
+      // Long-open tabs rotate too, not only at start.
+      await this.maintainKeys(() => this.keyManager.rotateSignedPrekeyIfDue())
       const conversations = await syncAll({
         api: this.opts.api,
         stores: this.stores,

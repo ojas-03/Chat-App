@@ -376,6 +376,15 @@ test('conversationsChanged comes from sync, not from every stored message', asyn
   expect(changed).toBe(1)
 })
 
+test('a long-open client rotates its signed prekey on sync', async () => {
+  const alice = await world.start('alice')
+  await world.settle()
+  const id = world.backend.keys.bundles.get(alice.user.id)!.signedPrekeyId
+  world.clock += 8 * 24 * 60 * MINUTE
+  await alice.sync()
+  expect(world.backend.keys.bundles.get(alice.user.id)!.signedPrekeyId).toBe(id + 1)
+})
+
 describe.each([
   ['10 minutes fast', 10 * MINUTE],
   ['10 minutes slow', -10 * MINUTE],

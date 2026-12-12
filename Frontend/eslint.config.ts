@@ -29,7 +29,34 @@ export default defineConfigWithVueTs(
 
   {
     ...pluginVitest.configs.recommended,
-    files: ['src/**/__tests__/*'],
+    files: ['tests/unit/**/*.test.ts'],
+  },
+
+  {
+    // core/ is framework-free so the desktop app can reuse it unchanged.
+    name: 'app/core-is-framework-free',
+    files: ['src/core/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: ['vue', 'pinia', 'vue-router'].map((name) => ({
+            name,
+            message: 'src/core must not depend on Vue, Pinia or the router.',
+          })),
+          patterns: [
+            {
+              group: ['vue/*', '@vue/*', 'pinia/*', 'vue-router/*'],
+              message: 'src/core must not depend on Vue, Pinia or the router.',
+            },
+            {
+              group: ['@/app', '@/app/**', '**/app', '**/app/**'],
+              message: 'src/core must not import from src/app.',
+            },
+          ],
+        },
+      ],
+    },
   },
 
   ...pluginOxlint.buildFromOxlintConfigFile('.oxlintrc.json'),
