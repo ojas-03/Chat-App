@@ -1,5 +1,6 @@
-import { createRouter, createWebHistory, type RouteLocationNormalized } from 'vue-router'
-import { useSessionStore, type SessionStatus } from './stores/session'
+import { createRouter, createWebHistory } from 'vue-router'
+import { redirectFor } from './routeSync'
+import { useSessionStore } from './stores/session'
 
 const MainView = () => import('./views/MainView.vue')
 const SignInView = () => import('./views/SignInView.vue')
@@ -14,13 +15,6 @@ const router = createRouter({
     { path: '/:rest(.*)*', redirect: '/' },
   ],
 })
-
-/** Where `route` must redirect to for the session status, or null to stay. */
-export function redirectFor(route: RouteLocationNormalized, status: SessionStatus): string | null {
-  if (route.meta.requiresReady && status === 'signedOut') return '/sign-in'
-  if (route.meta.guest && status === 'ready') return '/'
-  return null
-}
 
 router.beforeEach((to) => redirectFor(to, useSessionStore().status) ?? undefined)
 
