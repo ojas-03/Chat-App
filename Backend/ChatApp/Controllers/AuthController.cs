@@ -1,130 +1,68 @@
-namespace ChatApp.Controllers;
-
-using System.Security.Claims;
+using ChatApp.Configuration;
 using ChatApp.Models.DTOs;
 using ChatApp.Services.Interfaces;
-using Microsoft.AspNetCore.Authorization;
+using ChatApp.Startup;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
+
+namespace ChatApp.Controllers;
 
 [ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
+[Route("api/auth")]
+[EnableRateLimiting(RateLimitPolicies.Auth)]
+[Produces("application/json")]
+public sealed class AuthController(IAuthService authService, IOptions<AuthCookieOptions> cookieOptions) : ControllerBase
 {
-    private readonly IAuthService _authService;
-    private readonly ICloudinaryService _cloudinaryService;
-
-    public AuthController(IAuthService authService, ICloudinaryService cloudinaryService)
-    {
-        _authService = authService;
-        _cloudinaryService = cloudinaryService;
-    }
+    private SameSiteMode SameSite => cookieOptions.Value.SameSite;
 
     [HttpPost("register")]
-    public async Task<IActionResult> Register([FromBody] RegisterRequest request)
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status201Created)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<AuthResponse>> Register(RegisterRequest request, CancellationToken cancellationToken)
     {
-        try
-        {
-            var response = await _authService.RegisterAsync(request);
-            SetJwtCookie(response.Token);
-            return Created(string.Empty, response);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
+        var result = await authService.RegisterAsync(request, cancellationToken);
+        AuthCookies.Write(Response, result, SameSite);
+        return Created("/api/users/me", result.ToResponse());
     }
 
     [HttpPost("login")]
-    public async Task<IActionResult> Login([FromBody] LoginRequest request)
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AuthResponse>> Login(LoginRequest request, CancellationToken cancellationToken)
+    {
+        var result = await authService.LoginAsync(request, cancellationToken);
+        AuthCookies.Write(Response, result, SameSite);
+        return Ok(result.ToResponse());
+    }
+
+    /// <summary>Exchanges the refresh-token cookie for a new access token and refresh token.</summary>
+    [HttpPost("refresh")]
+    [ProducesResponseType<AuthResponse>(StatusCodes.Status200OK)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status401Unauthorized)]
+    public async Task<ActionResult<AuthResponse>> Refresh(CancellationToken cancellationToken)
     {
         try
         {
-            var response = await _authService.LoginAsync(request);
-            SetJwtCookie(response.Token);
-            return Ok(response);
+            var result = await authService.RefreshAsync(Request.Cookies[AuthCookies.RefreshToken], cancellationToken);
+            AuthCookies.Write(Response, result, SameSite);
+            return Ok(result.ToResponse());
         }
-        catch (UnauthorizedAccessException ex)
+        catch
         {
-            return Unauthorized(new { message = ex.Message });
+            AuthCookies.Clear(Response, SameSite);
+            throw;
         }
     }
 
-    [Authorize]
+    /// <summary>Revokes the current refresh token and clears the auth cookies. Works with an expired access token.</summary>
     [HttpPost("logout")]
-    public IActionResult Logout()
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
-        Response.Cookies.Delete("jwt", new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = true,
-            SameSite = SameSiteMode.None
-        });
-
-        return Ok(new { message = "Logged out successfully." });
-    }
-
-    [Authorize]
-    [HttpGet("check")]
-    public async Task<IActionResult> Check()
-    {
-        var userId = GetUserId();
-        var profile = await _authService.GetProfileAsync(userId);
-        return Ok(profile);
-    }
-
-    [Authorize]
-    [HttpGet("profile")]
-    public async Task<IActionResult> GetProfile()
-    {
-        var userId = GetUserId();
-        var profile = await _authService.GetProfileAsync(userId);
-        return Ok(profile);
-    }
-
-    [Authorize]
-    [HttpPut("update-profile")]
-    public async Task<IActionResult> UpdateProfile(
-        [FromForm] string? fullName,
-        [FromForm] IFormFile? profilePic)
-    {
-        try
-        {
-            var userId = GetUserId();
-
-            string? profilePicUrl = null;
-            if (profilePic != null && profilePic.Length > 0)
-            {
-                profilePicUrl = await _cloudinaryService.UploadImageAsync(profilePic);
-            }
-
-            var request = new UpdateProfileRequest(fullName, profilePicUrl);
-            var profile = await _authService.UpdateProfileAsync(userId, request);
-            return Ok(profile);
-        }
-        catch (Exception ex)
-        {
-            return BadRequest(new { message = ex.Message });
-        }
-    }
-
-    private Guid GetUserId()
-    {
-        var userIdClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? throw new UnauthorizedAccessException("User ID claim not found.");
-        return Guid.Parse(userIdClaim);
-    }
-
-    private void SetJwtCookie(string token)
-    {
-        var cookieOptions = new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = true,
-            SameSite = SameSiteMode.None,
-            Expires = DateTime.UtcNow.AddDays(7),
-            Path = "/"
-        };
-
-        Response.Cookies.Append("jwt", token, cookieOptions);
+        await authService.LogoutAsync(Request.Cookies[AuthCookies.RefreshToken], cancellationToken);
+        AuthCookies.Clear(Response, SameSite);
+        return NoContent();
     }
 }
