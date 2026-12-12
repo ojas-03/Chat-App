@@ -1,11 +1,11 @@
-# ChatApp backend
+# Orvyx backend
 
 ASP.NET Core 10 Web API + SignalR, PostgreSQL via EF Core, Cloudinary for images.
 
 ## Layout
 
 ```
-ChatApp/
+Orvyx/
   Controllers/      HTTP endpoints (thin: bind, validate, call a service)
   Hubs/             SignalR hub, real-time notifier, hub error filter
   Services/         Business logic (auth, users, messages, E2EE keys), token/password/image services
@@ -15,7 +15,7 @@ ChatApp/
   Common/           Exceptions, global error handler, cursors, validation limits
   Configuration/    Strongly typed, validated options
   Startup/          Service registration (persistence, auth, rate limiting, CORS)
-ChatApp.Tests/      Integration tests (real PostgreSQL, in-memory server, SignalR client)
+Orvyx.Tests/      Integration tests (real PostgreSQL, in-memory server, SignalR client)
 ```
 
 Request flow: controller/hub → service → repository → `AppDbContext`. Services never touch
@@ -32,28 +32,28 @@ Two roles: an owner that runs migrations, and a runtime role that can only read/
 
 ```sql
 -- as postgres
-CREATE ROLE chatapp LOGIN CREATEDB PASSWORD '<owner-password>';
-CREATE ROLE chatapp_app LOGIN PASSWORD '<app-password>';
-CREATE DATABASE chatapp OWNER chatapp;
+CREATE ROLE orvyx LOGIN CREATEDB PASSWORD '<owner-password>';
+CREATE ROLE orvyx_app LOGIN PASSWORD '<app-password>';
+CREATE DATABASE orvyx OWNER orvyx;
 
--- connected to the chatapp database, as postgres
-REVOKE ALL ON DATABASE chatapp FROM PUBLIC;
-GRANT CONNECT ON DATABASE chatapp TO chatapp_app;
+-- connected to the orvyx database, as postgres
+REVOKE ALL ON DATABASE orvyx FROM PUBLIC;
+GRANT CONNECT ON DATABASE orvyx TO orvyx_app;
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
-SET ROLE chatapp;
-CREATE SCHEMA chatapp AUTHORIZATION chatapp;
-GRANT USAGE ON SCHEMA chatapp TO chatapp_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE chatapp IN SCHEMA chatapp GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO chatapp_app;
-ALTER DEFAULT PRIVILEGES FOR ROLE chatapp IN SCHEMA chatapp GRANT USAGE, SELECT ON SEQUENCES TO chatapp_app;
+SET ROLE orvyx;
+CREATE SCHEMA orvyx AUTHORIZATION orvyx;
+GRANT USAGE ON SCHEMA orvyx TO orvyx_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE orvyx IN SCHEMA orvyx GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO orvyx_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE orvyx IN SCHEMA orvyx GRANT USAGE, SELECT ON SEQUENCES TO orvyx_app;
 ```
 
 ### 2. Secrets (never in appsettings)
 
-From `Backend/ChatApp`:
+From `Backend/Orvyx`:
 
 ```bash
-dotnet user-secrets set "ConnectionStrings:DefaultConnection"   "Host=localhost;Port=5432;Database=chatapp;Username=chatapp_app;Password=<app-password>;Search Path=chatapp"
-dotnet user-secrets set "ConnectionStrings:MigrationConnection" "Host=localhost;Port=5432;Database=chatapp;Username=chatapp;Password=<owner-password>;Search Path=chatapp"
+dotnet user-secrets set "ConnectionStrings:DefaultConnection"   "Host=localhost;Port=5432;Database=orvyx;Username=orvyx_app;Password=<app-password>;Search Path=orvyx"
+dotnet user-secrets set "ConnectionStrings:MigrationConnection" "Host=localhost;Port=5432;Database=orvyx;Username=orvyx;Password=<owner-password>;Search Path=orvyx"
 dotnet user-secrets set "Jwt:SecretKey" "<random string, at least 32 characters>"
 # Optional locally (uploads return 503 without them); required outside Development:
 dotnet user-secrets set "Cloudinary:CloudName" "..."
@@ -70,7 +70,7 @@ JWT secret is missing or the secret is shorter than 32 characters.
 ```bash
 cd Backend
 dotnet tool restore                        # installs dotnet-ef (local tool)
-cd ChatApp
+cd Orvyx
 dotnet ef database update                  # runs as the owner role (MigrationConnection)
 dotnet run --launch-profile https          # https://localhost:7062, http://localhost:5248
 ```
@@ -81,16 +81,16 @@ Add a migration after changing entities: `dotnet ef migrations add <Name> -o Dat
 
 ```bash
 cd Backend
-dotnet test --project ChatApp.Tests/ChatApp.Tests.csproj
+dotnet test --project Orvyx.Tests/Orvyx.Tests.csproj
 ```
 
-The tests create and migrate a separate `chatapp_test` database using `MigrationConnection` (or
-`ChatAppTests:ConnectionString` if set), so they never touch your dev data.
+The tests create and migrate a separate `orvyx_test` database using `MigrationConnection` (or
+`OrvyxTests:ConnectionString` if set), so they never touch your dev data.
 
 ## API
 
 All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `nextCursor` back as
-`cursor`; `null` means no more pages. A Postman collection is in `ChatApp_v1.postman_collection.json`.
+`cursor`; `null` means no more pages. A Postman collection is in `Orvyx_v1.postman_collection.json`.
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
@@ -113,9 +113,9 @@ All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `n
 ### Authentication
 
 - **Access token**: JWT (HS256, 15 min). Sent as `Authorization: Bearer …` by native clients, or
-  read from the httpOnly `chatapp_access_token` cookie by browsers. The header wins if both are sent.
+  read from the httpOnly `orvyx_access_token` cookie by browsers. The header wins if both are sent.
 - **Refresh token**: random 512-bit value, stored hashed, 14 days, httpOnly cookie
-  `chatapp_refresh_token` scoped to `/api/auth`. Rotated on every refresh; reusing a rotated token
+  `orvyx_refresh_token` scoped to `/api/auth`. Rotated on every refresh; reusing a rotated token
   revokes the whole session (theft detection).
 - Cookies are `Secure` and `SameSite=Strict` (configurable via `AuthCookies:SameSite`), and CORS only
   allows `Cors:AllowedOrigins` (Development: `http://localhost:5173`, `http://localhost:3000`).
