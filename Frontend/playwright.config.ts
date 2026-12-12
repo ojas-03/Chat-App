@@ -36,7 +36,7 @@ export default defineConfig({
   projects: [{ name: 'chrome' }],
   webServer: [
     {
-      command: 'dotnet run --launch-profile http --project ../Backend/ChatApp',
+      command: 'dotnet run --launch-profile http --project ../Backend/Orvyx',
       url: 'http://localhost:5248/health/ready',
       reuseExistingServer: true,
       timeout: 180_000,

@@ -14,8 +14,8 @@ import {
 
 export const MAX_SKIP = 1000
 const SKIPPED_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000
-const RK_INFO = 'ChatApp Ratchet v1'
-const MK_INFO = 'ChatApp MessageKeys v1'
+const RK_INFO = 'Orvyx Ratchet v1'
+const MK_INFO = 'Orvyx MessageKeys v1'
 const ZERO_SALT = new Uint8Array(32)
 const CK_MSG = new Uint8Array([0x01])
 const CK_NEXT = new Uint8Array([0x02])

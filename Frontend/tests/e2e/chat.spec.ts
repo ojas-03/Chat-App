@@ -37,7 +37,7 @@ test('database messages.text holds only envelopes', async ({ browser }) => {
   await expect(log(bob).getByText('Hello Bob')).toBeVisible()
 
   const { rows } = await dbQuery(
-    'SELECT text FROM chatapp.messages m JOIN chatapp.users u ON u.id = m.sender_id WHERE u.email = $1',
+    'SELECT text FROM orvyx.messages m JOIN orvyx.users u ON u.id = m.sender_id WHERE u.email = $1',
     [aliceUser.email],
   )
   expect(rows.length).toBeGreaterThan(0)

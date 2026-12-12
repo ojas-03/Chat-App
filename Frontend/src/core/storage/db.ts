@@ -36,7 +36,7 @@ export type UserDatabase = Dexie & {
   sync: EntityTable<SyncRow, 'conversationId'>
 }
 
-const dbName = (userId: string) => `chatapp-${userId}`
+const dbName = (userId: string) => `orvyx-${userId}`
 
 const open = new Map<string, UserDatabase>()
 

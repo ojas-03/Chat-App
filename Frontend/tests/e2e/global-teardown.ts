@@ -10,7 +10,7 @@ export default async function globalTeardown() {
     return
   }
   try {
-    await dbQuery("DELETE FROM chatapp.users WHERE email LIKE 'e2e-%@example.com'")
+    await dbQuery("DELETE FROM orvyx.users WHERE email LIKE 'e2e-%@example.com'")
   } catch (e) {
     // Never log the connection string; the message alone is safe.
     console.warn('E2E teardown failed:', e instanceof Error ? e.message : 'unknown error')

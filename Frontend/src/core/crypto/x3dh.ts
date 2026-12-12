@@ -26,7 +26,7 @@ export type PrekeyBundle = {
 
 const F = new Uint8Array(32).fill(0xff)
 const SALT = new Uint8Array(32)
-const INFO = 'ChatApp X3DH v1'
+const INFO = 'Orvyx X3DH v1'
 
 function deriveKey(dhs: Uint8Array[]): Promise<Uint8Array> {
   return hkdf(concatBytes(F, ...dhs), SALT, INFO, 32)

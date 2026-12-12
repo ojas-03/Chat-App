@@ -1,4 +1,4 @@
-const LOCK_NAME = 'chatapp-active-tab'
+const LOCK_NAME = 'orvyx-active-tab'
 
 /**
  * Takes the single-active-tab Web Lock and holds it until the tab closes.
