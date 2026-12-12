@@ -157,4 +157,46 @@ describe('AuthSession', () => {
     await expect(auth.logout()).resolves.toBeUndefined()
     auth.dispose()
   })
+
+  describe('stale in-flight refresh', () => {
+    function deferredSession() {
+      let release!: () => void
+      const gate = new Promise<void>((r) => (release = r))
+      let n = 0
+      const f = fakeFetch(async ({ url }) => {
+        if (url === '/api/auth/refresh') {
+          n++
+          if (n === 2) await gate
+          return json(authBody(`t${n}`))
+        }
+        return new Response(null, { status: 204 })
+      })
+      const auth = new AuthSession('', f.fn, Date.now)
+      return { f, auth, release }
+    }
+
+    for (const [name, end] of [
+      ['logout', (a: AuthSession) => a.logout()],
+      ['dispose', (a: AuthSession) => a.dispose()],
+      ['markExpired', (a: AuthSession) => a.markExpired()],
+    ] as const) {
+      test(`${name} while a refresh is in flight does not resurrect the session`, async () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))
+        const { f, auth, release } = deferredSession()
+        await auth.refresh() // n=1
+        const pending = auth.refresh() // n=2, blocked
+        const rejected = pending.catch((e: unknown) => e)
+        await end(auth)
+        release()
+        expect(await rejected).toMatchObject({ status: 401 })
+        const before = f.count('/api/auth/refresh')
+        await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
+        expect(f.count('/api/auth/refresh')).toBe(before)
+        await expect(auth.getAccessToken()).resolves.toBe(`t${before + 1}`)
+        expect(f.count('/api/auth/refresh')).toBe(before + 1)
+        auth.dispose()
+      })
+    }
+  })
 })

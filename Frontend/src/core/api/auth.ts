@@ -15,6 +15,7 @@ export class AuthSession {
   private user: UserProfile | null = null
   private timer: ReturnType<typeof setTimeout> | null = null
   private inflight: Promise<void> | null = null
+  private generation = 0
   private events = new Emitter<AuthEvents>()
 
   constructor(
@@ -44,9 +45,10 @@ export class AuthSession {
 
   refresh(): Promise<void> {
     if (!this.inflight) {
-      this.inflight = this.doRefresh().finally(() => {
-        this.inflight = null
+      const p: Promise<void> = this.doRefresh().finally(() => {
+        if (this.inflight === p) this.inflight = null
       })
+      this.inflight = p
     }
     return this.inflight
   }
@@ -96,17 +98,24 @@ export class AuthSession {
   }
 
   private async doRefresh(): Promise<void> {
+    const gen = this.generation
+    const stale = () => new ApiError(401, 'Session ended')
     const res = await this.fetchFn(this.baseUrl + '/api/auth/refresh', {
       method: 'POST',
       credentials: 'include',
     })
+    if (gen !== this.generation) throw stale()
     if (res.status === 401) {
       const err = await readError(res)
+      if (gen !== this.generation) throw stale()
       this.markExpired()
       throw err
     }
     if (!res.ok) throw await readError(res)
-    this.accept((await res.json()) as AuthResponse)
+    const body = (await res.json()) as AuthResponse
+    // The session was cleared (logout/dispose/expired) while the response was in flight.
+    if (gen !== this.generation) throw stale()
+    this.accept(body)
   }
 
   private accept(auth: AuthResponse): UserProfile {
@@ -131,6 +140,8 @@ export class AuthSession {
   }
 
   private clear(): void {
+    this.generation++
+    this.inflight = null
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.token = null
