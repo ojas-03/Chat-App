@@ -6,7 +6,9 @@ import { ApiClient } from '../../core/api/http'
 import type { UserProfile } from '../../core/api/types'
 import { ChatClient } from '../../core/chat/chatClient'
 import { acquireActiveTab } from '../../core/chat/tabLock'
+import { StaleDeviceError } from '../../core/crypto/keyManager'
 import { createChatHub } from '../../core/realtime/chatHub'
+import { deleteUserDatabase } from '../../core/storage/db'
 
 export type SessionStatus =
   'loading' | 'signedOut' | 'settingUpKeys' | 'ready' | 'otherTab' | 'staleDevice'
@@ -15,7 +17,9 @@ export type SessionDeps = {
   auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired'>
   acquireTab: (onLost: () => void, steal?: boolean) => Promise<'acquired' | 'busy'>
   startClient: (user: UserProfile) => Promise<ChatClient>
-  /** REST calls the UI makes directly (user search, conversation list). */
+  /** Deletes a user's local database when there is no client to do it. */
+  wipeLocal: (userId: string) => Promise<void>
+  /** REST calls the UI makes directly (user search, conversation list, profile). */
   api?: Pick<Api, 'users' | 'conversations'>
 }
 
@@ -27,6 +31,7 @@ function defaultDeps(): SessionDeps {
     auth,
     api,
     acquireTab: acquireActiveTab,
+    wipeLocal: deleteUserDatabase,
     startClient: (user) =>
       ChatClient.start({
         user,
@@ -105,6 +110,11 @@ export function createSessionStore(deps: SessionDeps) {
         status.value = 'ready'
       } catch (e) {
         if (gen !== epoch) return
+        if (e instanceof StaleDeviceError) {
+          // The server holds a newer identity: this browser must not start. Sign-out wipes it.
+          status.value = 'staleDevice'
+          return
+        }
         startError.value = e instanceof Error ? e.message : 'Could not start ChatApp'
         status.value = 'loading'
       }
@@ -154,12 +164,25 @@ export function createSessionStore(deps: SessionDeps) {
       wipeEpochs.add(epoch)
       epoch++
       const c = client.value
+      // A device found stale at start has no client, but its local data must still go.
+      const staleId = !c && status.value === 'staleDevice' ? user.value?.id : undefined
       client.value = null
       if (c) await c.signOutAndWipe()
-      else await deps.auth.logout()
+      else {
+        await deps.auth.logout()
+        if (staleId) await deps.wipeLocal(staleId)
+      }
       user.value = null
       startError.value = null
       status.value = 'signedOut'
+    }
+
+    /** `PUT /api/users/me`; the signed-in user is replaced by the server's answer. */
+    async function updateProfile(form: FormData): Promise<UserProfile> {
+      if (!deps.api) throw new Error('No API available')
+      const profile = await deps.api.users.updateMe(form)
+      if (user.value?.id === profile.id) user.value = profile
+      return profile
     }
 
     async function useHere() {
@@ -184,6 +207,7 @@ export function createSessionStore(deps: SessionDeps) {
       signIn,
       register,
       signOut,
+      updateProfile,
       useHere,
     }
   })

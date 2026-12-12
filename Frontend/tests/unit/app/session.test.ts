@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UserProfile } from '../../../src/core/api/types'
 import type { ChatClient } from '../../../src/core/chat/chatClient'
+import { StaleDeviceError } from '../../../src/core/crypto/keyManager'
 import { createSessionStore, type SessionDeps } from '../../../src/app/stores/session'
 
 const profile: UserProfile = {
@@ -37,9 +38,10 @@ function setup(restored: UserProfile | null) {
     auth,
     acquireTab: vi.fn<SessionDeps['acquireTab']>(async () => 'acquired' as const),
     startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+    wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
   }
   setActivePinia(createPinia())
-  return { store: createSessionStore(deps)(), client, auth, expire: () => expire() }
+  return { store: createSessionStore(deps)(), client, auth, deps, expire: () => expire() }
 }
 
 describe('session store', () => {
@@ -63,11 +65,25 @@ describe('session store', () => {
     expect(auth.logout).not.toHaveBeenCalled()
   })
 
+  it('a device found stale at start shows staleDevice and sign-out wipes its local data', async () => {
+    const { store, auth, deps } = setup(profile)
+    vi.mocked(deps.startClient).mockRejectedValueOnce(new StaleDeviceError())
+    await store.bootstrap()
+    expect(store.status).toBe('staleDevice')
+    expect(store.startError).toBeNull()
+
+    await store.signOut()
+    expect(auth.logout).toHaveBeenCalledOnce()
+    expect(deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+    expect(store.status).toBe('signedOut')
+  })
+
   it('signOut wipes through the client and ignores later expiry', async () => {
-    const { store, client, expire } = setup(profile)
+    const { store, client, deps, expire } = setup(profile)
     await store.bootstrap()
     await store.signOut()
     expect(client.signOutAndWipe).toHaveBeenCalledOnce()
+    expect(deps.wipeLocal).not.toHaveBeenCalled()
     expect(store.status).toBe('signedOut')
     expire()
     expect(client.stop).not.toHaveBeenCalled()
@@ -101,6 +117,7 @@ describe('session store races', () => {
       },
       acquireTab,
       startClient: () => new Promise<ChatClient>((resolve) => starts.push(resolve)),
+      wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
     }
     setActivePinia(createPinia())
     const store = createSessionStore(deps)()

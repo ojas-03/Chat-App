@@ -1,41 +1,11 @@
-import { randomUUID } from 'node:crypto'
-import { expect, test, type Browser, type Page } from '@playwright/test'
-import { dbQuery, registerUser } from './helpers'
+import { expect, test } from '@playwright/test'
+import { dbQuery, log, send, startChat, twoUsers } from './helpers'
 
 // 1x1 transparent PNG.
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64',
 )
-
-const suffix = () => randomUUID().slice(0, 8)
-
-async function twoUsers(browser: Browser) {
-  const id = suffix()
-  const aliceName = `Alice${id}`
-  const bobName = `Bob${id}`
-  const aliceContext = await browser.newContext()
-  const bobContext = await browser.newContext()
-  const alice = await aliceContext.newPage()
-  const bob = await bobContext.newPage()
-  const aliceUser = await registerUser(alice, aliceName)
-  const bobUser = await registerUser(bob, bobName)
-  return { alice, bob, aliceName, bobName, aliceUser, bobUser, aliceContext, bobContext }
-}
-
-async function startChat(page: Page, partnerName: string) {
-  await page.getByRole('button', { name: 'New chat' }).click()
-  await page.getByRole('searchbox', { name: 'Search users' }).fill(partnerName)
-  await page.getByRole('dialog').getByRole('button', { name: partnerName }).click()
-  await expect(page.getByRole('heading', { name: partnerName })).toBeVisible()
-}
-
-const log = (page: Page) => page.getByRole('log', { name: 'Messages' })
-
-async function send(page: Page, text: string) {
-  await page.getByRole('textbox', { name: 'Message' }).fill(text)
-  await page.getByRole('button', { name: 'Send', exact: true }).click()
-}
 
 test('alice finds bob, messages arrive in real time both ways, history survives reload', async ({
   browser,
