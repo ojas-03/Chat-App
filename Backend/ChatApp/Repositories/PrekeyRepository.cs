@@ -1,0 +1,54 @@
+using ChatApp.Data;
+using ChatApp.Models.DTOs;
+using ChatApp.Models.Entities;
+using ChatApp.Repositories.Interfaces;
+using Microsoft.EntityFrameworkCore;
+
+namespace ChatApp.Repositories;
+
+public sealed class PrekeyRepository(AppDbContext dbContext) : IPrekeyRepository
+{
+    public Task<PrekeyBundle?> GetBundleForUpdateAsync(Guid userId, CancellationToken cancellationToken) =>
+        dbContext.PrekeyBundles.FirstOrDefaultAsync(b => b.UserId == userId, cancellationToken);
+
+    public Task<PrekeyBundle?> GetBundleAsync(Guid userId, CancellationToken cancellationToken) =>
+        dbContext.PrekeyBundles.AsNoTracking().FirstOrDefaultAsync(b => b.UserId == userId, cancellationToken);
+
+    public void AddBundle(PrekeyBundle bundle) => dbContext.PrekeyBundles.Add(bundle);
+
+    public void AddOneTimePrekeys(IEnumerable<OneTimePrekey> prekeys) => dbContext.OneTimePrekeys.AddRange(prekeys);
+
+    public Task<int> DeleteOneTimePrekeysAsync(Guid bundleId, CancellationToken cancellationToken) =>
+        dbContext.OneTimePrekeys.Where(o => o.BundleId == bundleId).ExecuteDeleteAsync(cancellationToken);
+
+    public async Task<OneTimePrekeyDto?> ConsumeOneTimePrekeyAsync(
+        Guid bundleId, DateTime consumedAt, CancellationToken cancellationToken)
+    {
+        // A single UPDATE ... RETURNING is atomic; FOR UPDATE SKIP LOCKED makes concurrent fetches
+        // pick different rows instead of waiting on (and then re-reading) the same one.
+        // Not composable: EF must not wrap this in a subquery, so materialise it as-is. Columns map to
+        // ConsumedPrekeyRow through the snake_case naming convention.
+        var rows = await dbContext.Database.SqlQuery<ConsumedPrekeyRow>($"""
+            UPDATE chatapp.one_time_prekeys
+            SET is_consumed = TRUE, consumed_at = {consumedAt}
+            WHERE id = (
+                SELECT id FROM chatapp.one_time_prekeys
+                WHERE bundle_id = {bundleId} AND NOT is_consumed
+                ORDER BY key_id
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED)
+            RETURNING key_id, public_key
+            """).ToListAsync(cancellationToken);
+
+        return rows is [var row] ? new OneTimePrekeyDto(row.KeyId, row.PublicKey) : null;
+    }
+
+    public Task<int> CountUnconsumedAsync(Guid userId, CancellationToken cancellationToken) =>
+        dbContext.OneTimePrekeys.CountAsync(o => o.Bundle.UserId == userId && !o.IsConsumed, cancellationToken);
+
+    private sealed class ConsumedPrekeyRow
+    {
+        public int KeyId { get; init; }
+        public string PublicKey { get; init; } = string.Empty;
+    }
+}
