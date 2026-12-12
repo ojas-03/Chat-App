@@ -281,6 +281,23 @@ describe('AuthSession', () => {
     auth.dispose()
   })
 
+  test('login and register send rememberMe, true unless turned off', async () => {
+    const f = fakeFetch(() => json(authBody()))
+    const auth = new AuthSession('', f.fn)
+    const body = (path: string) =>
+      JSON.parse(String(f.calls.filter((c) => c.url === path).at(-1)!.init.body)) as Record<
+        string,
+        unknown
+      >
+    await auth.login('a@b.c', 'pw', false)
+    expect(body('/api/auth/login')).toMatchObject({ email: 'a@b.c', rememberMe: false })
+    await auth.login('a@b.c', 'pw')
+    expect(body('/api/auth/login').rememberMe).toBe(true)
+    await auth.register('a@b.c', 'A', 'pw', false)
+    expect(body('/api/auth/register')).toMatchObject({ fullName: 'A', rememberMe: false })
+    auth.dispose()
+  })
+
   test('while suspended, token requests reject without refreshing or re-arming the timer', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(Date.parse('2030-01-01T00:00:00Z'))

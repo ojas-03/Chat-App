@@ -21,8 +21,8 @@ function setup(restored: UserProfile | null) {
     on: vi.fn<() => () => void>(() => () => {}),
   }
   const auth = {
-    login: vi.fn<() => Promise<UserProfile>>(async () => profile),
-    register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+    login: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
+    register: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
     // Like AuthSession.restore(): a missing cookie emits `expired` and then yields null.
     restore: vi.fn<() => Promise<UserProfile | null>>(async () => {
       if (!restored) expire()
@@ -107,8 +107,8 @@ describe('session store races', () => {
     })
     const deps: SessionDeps = {
       auth: {
-        login: vi.fn<() => Promise<UserProfile>>(async () => profile),
-        register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+        login: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
+        register: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
         restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
         logout: vi.fn<() => Promise<void>>(async () => {}),
         suspend: vi.fn<() => void>(),
@@ -209,8 +209,8 @@ describe('takeover, staleness and sign-out', () => {
     let expire = () => {}
     let lost = () => {}
     const auth = {
-      login: vi.fn<() => Promise<UserProfile>>(async () => profile),
-      register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+      login: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
+      register: vi.fn<(...args: unknown[]) => Promise<UserProfile>>(async () => profile),
       restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
       logout: vi.fn<() => Promise<void>>(async () => {}),
       suspend: vi.fn<() => void>(),
@@ -287,6 +287,14 @@ describe('takeover, staleness and sign-out', () => {
       expect(ok.store.status).toBe('ready')
     },
   )
+
+  it('signIn and register pass "Keep me signed in" to auth, remembered by default', async () => {
+    const t = fullSetup()
+    await t.store.signIn('a@b.c', 'password', false)
+    expect(t.auth.login).toHaveBeenLastCalledWith('a@b.c', 'password', false)
+    await t.store.register('a@b.c', 'A', 'password')
+    expect(t.auth.register).toHaveBeenLastCalledWith('a@b.c', 'A', 'password', true)
+  })
 
   it('a confirmed stale device stops the client; sign-out then wipes its data', async () => {
     const t = fullSetup()

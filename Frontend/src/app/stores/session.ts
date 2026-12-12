@@ -161,16 +161,16 @@ export function createSessionStore(deps: SessionDeps) {
       return false
     }
 
-    async function signIn(email: string, password: string) {
+    async function signIn(email: string, password: string, rememberMe = true) {
       if (!(await lockForSignIn())) return
-      const profile = await deps.auth.login(email, password)
+      const profile = await deps.auth.login(email, password, rememberMe)
       acceptExpiry = true
       await startClient(profile, ++epoch)
     }
 
-    async function register(email: string, fullName: string, password: string) {
+    async function register(email: string, fullName: string, password: string, rememberMe = true) {
       if (!(await lockForSignIn())) return
-      const profile = await deps.auth.register(email, fullName, password)
+      const profile = await deps.auth.register(email, fullName, password, rememberMe)
       acceptExpiry = true
       await startClient(profile, ++epoch)
     }

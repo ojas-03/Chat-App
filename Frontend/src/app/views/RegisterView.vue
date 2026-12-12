@@ -7,6 +7,7 @@ import { useSessionStore } from '../stores/session'
 const session = useSessionStore()
 const form = reactive({ fullName: '', email: '', password: '' })
 const fieldErrors = ref<FieldErrors>({})
+const remember = ref(true)
 const formError = ref('')
 const busy = ref(false)
 
@@ -18,7 +19,7 @@ async function submit() {
   if (Object.keys(errors).length) return
   busy.value = true
   try {
-    await session.register(form.email.trim(), form.fullName.trim(), form.password)
+    await session.register(form.email.trim(), form.fullName.trim(), form.password, remember.value)
   } catch (e) {
     const { message, fields } = describeAuthError(e)
     formError.value = message
@@ -75,6 +76,10 @@ const input =
           {{ fieldErrors.password }}
         </p>
       </div>
+      <label class="mt-4 flex items-center gap-2 text-sm text-gray-700">
+        <input v-model="remember" type="checkbox" class="size-4 accent-brand-600" />
+        Keep me signed in
+      </label>
       <button
         type="submit"
         :disabled="busy"

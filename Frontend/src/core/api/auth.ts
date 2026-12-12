@@ -57,12 +57,18 @@ export class AuthSession {
     private now: () => number = Date.now,
   ) {}
 
-  login(email: string, password: string): Promise<UserProfile> {
-    return this.authenticate('/api/auth/login', { email, password })
+  /** `rememberMe` false: the session ends with the browser ("Keep me signed in" unticked). */
+  login(email: string, password: string, rememberMe = true): Promise<UserProfile> {
+    return this.authenticate('/api/auth/login', { email, password, rememberMe })
   }
 
-  register(email: string, fullName: string, password: string): Promise<UserProfile> {
-    return this.authenticate('/api/auth/register', { email, fullName, password })
+  register(
+    email: string,
+    fullName: string,
+    password: string,
+    rememberMe = true,
+  ): Promise<UserProfile> {
+    return this.authenticate('/api/auth/register', { email, fullName, password, rememberMe })
   }
 
   /** Page-load session restore: null when there is no valid refresh cookie. */
