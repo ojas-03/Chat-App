@@ -87,6 +87,8 @@ export type MessageStore = {
   ): Promise<StoredMessage | undefined>
   page(conversationId: string, before: string | undefined, limit: number): Promise<StoredMessage[]>
   latest(conversationId: string): Promise<StoredMessage | undefined>
+  /** The newest message of every conversation that has one (any order). */
+  latestPerConversation(): Promise<StoredMessage[]>
   /** Own messages still marked *sending*, in every conversation. */
   pendingOutgoing(): Promise<StoredMessage[]>
 }
@@ -270,6 +272,22 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     },
     async latest(conversationId) {
       return (await messages.page(conversationId, undefined, 1))[0]
+    },
+    async latestPerConversation() {
+      // Skip-scan the [conversationId+createdAt] index: one lookup per conversation.
+      const index = '[conversationId+createdAt]'
+      const out: StoredMessage[] = []
+      let next = await db.messages.orderBy(index).first()
+      while (next) {
+        const id = next.conversationId
+        const newest = await db.messages
+          .where(index)
+          .between([id, Dexie.minKey], [id, Dexie.maxKey])
+          .last()
+        if (newest) out.push(await fromRow(newest))
+        next = await db.messages.where(index).above([id, Dexie.maxKey]).first()
+      }
+      return out
     },
     async pendingOutgoing() {
       const rows = await db.messages

@@ -279,6 +279,17 @@ describe('prepared writes', () => {
     expect(await stores.identities.get('p1')).toBeUndefined()
     await stores.commit([])
   })
+
+  test('latestPerConversation returns the newest message of each conversation', async () => {
+    expect(await stores.messages.latestPerConversation()).toEqual([])
+    const at = (s: number) => `2026-01-01T00:00:0${s}.000Z`
+    await stores.messages.add(msg({ localId: 'a1', conversationId: 'a', createdAt: at(1) }))
+    await stores.messages.add(msg({ localId: 'a2', conversationId: 'a', createdAt: at(3) }))
+    await stores.messages.add(msg({ localId: 'b1', conversationId: 'b', createdAt: at(2) }))
+    await stores.messages.add(msg({ localId: 'c1', conversationId: 'c', createdAt: at(0) }))
+    const latest = await stores.messages.latestPerConversation()
+    expect(latest.map((m) => m.localId).sort()).toEqual(['a2', 'b1', 'c1'])
+  })
 })
 
 describe('sessions, identities, sync', () => {

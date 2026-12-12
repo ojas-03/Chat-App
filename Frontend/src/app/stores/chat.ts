@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ApiError } from '../../core/api/http'
-import type { UserSummary } from '../../core/api/types'
+import type { ConversationDto, UserSummary } from '../../core/api/types'
 import type { ConnectionState } from '../../core/chat/chatClient'
 import { InvalidImageError } from '../../core/chat/pipeline'
 import { MessageTooLongError } from '../../core/crypto/envelope'
@@ -39,6 +39,12 @@ export function previewOf(m: StoredMessage | undefined): string {
 const byTime = (a: StoredMessage, b: StoredMessage) =>
   a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0
 
+/** Server and local ISO strings differ in precision, so times are compared as numbers. */
+const ms = (iso: string) => Date.parse(iso) || 0
+
+const newestFirst = (a: ConversationItem, b: ConversationItem) =>
+  ms(b.lastAt) - ms(a.lastAt) || (a.partnerId < b.partnerId ? -1 : 1)
+
 export const useChatStore = defineStore('chat', () => {
   const session = useSessionStore()
 
@@ -47,20 +53,29 @@ export const useChatStore = defineStore('chat', () => {
   const activeMessages = ref<StoredMessage[]>([])
   const hasOlder = ref(false)
   const online = ref(new Set<string>())
-  const connection = ref<ConnectionState>('disconnected')
-  const wasConnected = ref(false)
+  const connection = ref<ConnectionState>('connecting')
   const sendError = ref('')
   const loadingOlder = shallowRef(false)
 
-  // Partners known only through local messages, and every name seen so far.
-  const localPartners = new Set<string>()
+  // Every name seen so far.
   const knownUsers = ref(new Map<string, UserSummary>())
 
   let generation = 0
   let reloading: Promise<void> | null = null
   let reloadAgain = false
+  /** Per-partner chains of local row updates, so their results apply in order. */
+  const touching = new Map<string, Promise<void>>()
+  /**
+   * Partners whose presence was queried since they became partners on the server. The backend
+   * reports presence only between partners, so a new chat is queried once its first message is
+   * stored there; after that, online/offline events keep it current.
+   */
+  const presenceQueried = new Set<string>()
 
-  const showReconnecting = computed(() => wasConnected.value && connection.value !== 'connected')
+  // Shown from the first failed connect on, not only after a connection was lost.
+  const showReconnecting = computed(
+    () => connection.value === 'reconnecting' || connection.value === 'disconnected',
+  )
   const activeUser = computed(() =>
     activePartnerId.value ? (knownUsers.value.get(activePartnerId.value) ?? null) : null,
   )
@@ -83,38 +98,91 @@ export const useChatStore = defineStore('chat', () => {
     return all
   }
 
+  /** Looks up names not seen yet; offline they stay unknown. */
+  async function learnNames(ids: string[]) {
+    const api = session.api
+    if (!api) return
+    for (const id of ids) {
+      if (knownUsers.value.has(id)) continue
+      const user = await api.users.get(id).catch(() => undefined)
+      if (user) remember(user)
+    }
+  }
+
+  function item(partnerId: string, lastAt: string, latest: StoredMessage | undefined) {
+    const user = knownUsers.value.get(partnerId)
+    return {
+      partnerId,
+      name: user?.fullName ?? 'Unknown user',
+      profilePic: user?.profilePic ?? null,
+      lastAt,
+      preview: previewOf(latest),
+    }
+  }
+
+  /**
+   * The list from local history merged with the server's: offline it still shows every chat
+   * this browser has messages for.
+   */
   async function buildConversations(gen: number) {
     const client = session.client
     if (!client) return
-    const remote = await fetchAllConversations(gen)
+    let remote: ConversationDto[] = []
+    try {
+      remote = await fetchAllConversations(gen)
+    } catch {
+      // Offline: local history only. The next connect or sync reloads.
+    }
     if (gen !== generation) return
-    const ids = new Map<string, { user: UserSummary | undefined; lastAt: string }>()
+    const local = await client.stores.messages.latestPerConversation()
+    if (gen !== generation) return
+    const rows = new Map<string, { lastAt: string; latest?: StoredMessage }>()
+    for (const m of local) rows.set(m.conversationId, { lastAt: m.createdAt, latest: m })
     for (const c of remote) {
       remember(c.user)
-      ids.set(c.user.id, { user: c.user, lastAt: c.lastMessageAt })
+      const row = rows.get(c.user.id)
+      if (!row) rows.set(c.user.id, { lastAt: c.lastMessageAt })
+      else if (ms(c.lastMessageAt) > ms(row.lastAt)) row.lastAt = c.lastMessageAt
     }
-    for (const id of localPartners) if (!ids.has(id)) ids.set(id, { user: undefined, lastAt: '' })
-    const items: ConversationItem[] = []
-    for (const [partnerId, info] of ids) {
-      const latest = await client.stores.messages.latest(partnerId)
-      let user = info.user ?? knownUsers.value.get(partnerId)
-      if (!user) {
-        user = await session.api?.users.get(partnerId).catch(() => undefined)
-        if (user) remember(user)
-      }
-      if (gen !== generation) return
-      const localAt = latest?.createdAt ?? ''
-      items.push({
-        partnerId,
-        name: user?.fullName ?? 'Unknown user',
-        profilePic: user?.profilePic ?? null,
-        lastAt: localAt > info.lastAt ? localAt : info.lastAt,
-        preview: previewOf(latest),
-      })
-    }
-    items.sort((a, b) => (a.lastAt < b.lastAt ? 1 : a.lastAt > b.lastAt ? -1 : 0))
-    conversations.value = items
+    await learnNames([...rows.keys()])
+    if (gen !== generation) return
+    // A row updated locally while this ran is newer than what was read: keep it.
+    const current = new Map(conversations.value.map((c) => [c.partnerId, c]))
+    const items = [...rows].map(([partnerId, r]) => {
+      const built = item(partnerId, r.lastAt, r.latest)
+      const seen = current.get(partnerId)
+      return seen && ms(seen.lastAt) > ms(built.lastAt) ? { ...seen, name: built.name } : built
+    })
+    conversations.value = items.sort(newestFirst)
+    for (const c of items) presenceQueried.add(c.partnerId)
     void client.refreshPresence(items.map((c) => c.partnerId))
+  }
+
+  /** Updates one row from local history, without asking the server for the whole list. */
+  function touchConversation(partnerId: string) {
+    const gen = generation
+    const prev = touching.get(partnerId) ?? Promise.resolve()
+    const next = prev.then(() => applyLatest(partnerId, gen)).catch(() => {})
+    touching.set(partnerId, next)
+    void next.then(() => {
+      if (touching.get(partnerId) === next) touching.delete(partnerId)
+    })
+  }
+
+  async function applyLatest(partnerId: string, gen: number) {
+    const client = session.client
+    const latest = await client?.stores.messages.latest(partnerId)
+    if (!client || !latest || gen !== generation) return
+    if (latest.serverId !== undefined && !presenceQueried.has(partnerId)) {
+      presenceQueried.add(partnerId)
+      void client.refreshPresence([partnerId])
+    }
+    await learnNames([partnerId])
+    if (gen !== generation) return
+    const old = conversations.value.find((c) => c.partnerId === partnerId)
+    const lastAt = old && ms(old.lastAt) > ms(latest.createdAt) ? old.lastAt : latest.createdAt
+    const others = conversations.value.filter((c) => c.partnerId !== partnerId)
+    conversations.value = [...others, item(partnerId, lastAt, latest)].sort(newestFirst)
   }
 
   /** Reloads the list; overlapping calls collapse into one more run. Never rejects. */
@@ -149,8 +217,8 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function onMessage(m: StoredMessage) {
-    localPartners.add(m.conversationId)
     if (m.conversationId === activePartnerId.value) mergeMessage(m)
+    touchConversation(m.conversationId)
   }
 
   async function openChat(partnerId: string, user?: UserSummary) {
@@ -249,11 +317,11 @@ export const useChatStore = defineStore('chat', () => {
     generation++
     reloading = null
     reloadAgain = false
-    localPartners.clear()
+    touching.clear()
+    presenceQueried.clear()
     conversations.value = []
     online.value = new Set()
-    wasConnected.value = false
-    connection.value = 'disconnected'
+    connection.value = 'connecting'
     closeChat()
   }
 
@@ -264,23 +332,18 @@ export const useChatStore = defineStore('chat', () => {
       reset()
       if (!client) return
       connection.value = client.connectionState
-      wasConnected.value = client.connectionState === 'connected'
       online.value = new Set(client.onlineUsers)
       const offs = [
-        client.on('messageAdded', (m) => {
-          onMessage(m)
-        }),
-        client.on('messageUpdated', (m) => {
-          if (m.conversationId === activePartnerId.value) mergeMessage(m)
-          void reloadConversations()
-        }),
+        client.on('messageAdded', onMessage),
+        client.on('messageUpdated', onMessage),
+        // The server list is reloaded only after a sync or a (re)connect, not per message.
         client.on('conversationsChanged', () => void reloadConversations()),
         client.on('presence', () => {
           online.value = new Set(client.onlineUsers)
         }),
         client.on('connection', (state) => {
           connection.value = state
-          if (state === 'connected') wasConnected.value = true
+          if (state === 'connected') void reloadConversations()
         }),
       ]
       onCleanup(() => {

@@ -7,11 +7,13 @@ import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
 import type { PreparedWrite, StoredMessage, Stores } from '../storage/stores'
 
-export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected'
+/** `connecting` until the first connect attempt succeeds or fails. */
+export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
 
 export type ChatEvents = {
   messageAdded: [StoredMessage]
   messageUpdated: [StoredMessage]
+  /** The server's conversation list may have changed (after a sync). */
   conversationsChanged: []
   presence: [userId: string, online: boolean]
   identityChanged: [partnerId: string]
@@ -108,7 +110,6 @@ export class MessagePipeline {
         throw e
       }
       this.deps.events.emit('messageAdded', row)
-      this.deps.events.emit('conversationsChanged')
       return this.deliver(row)
     })
   }
@@ -291,7 +292,6 @@ export class MessagePipeline {
       return this.add(row)
     }
     this.deps.events.emit('messageAdded', row)
-    this.deps.events.emit('conversationsChanged')
     return row
   }
 
@@ -334,7 +334,6 @@ export class MessagePipeline {
   private async add(m: StoredMessage): Promise<StoredMessage> {
     await this.deps.stores.messages.add(m)
     this.deps.events.emit('messageAdded', m)
-    this.deps.events.emit('conversationsChanged')
     return m
   }
 

@@ -78,13 +78,6 @@ onBeforeUnmount(() => off())
         Verify
       </button>
     </header>
-    <p
-      v-if="chat.showReconnecting"
-      role="status"
-      class="bg-amber-100 px-4 py-1.5 text-center text-sm text-amber-900"
-    >
-      Connection lost — reconnecting…
-    </p>
     <MessageList />
     <Composer />
     <VerifyDialog

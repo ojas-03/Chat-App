@@ -330,6 +330,52 @@ test('presence: partners queried on connect, then live online/offline events', a
   expect(back.onlineUsers.has(bob.user.id)).toBe(true)
 })
 
+test('the first failed connect is reported as disconnected', async () => {
+  let open!: () => void
+  world.backend.hubStartGate = new Promise<void>((r) => (open = r))
+  world.backend.failHubStarts = 1
+  const alice = await world.start('alice', { retryDelaysMs: [5] })
+  expect(alice.connectionState).toBe('connecting')
+  const states: string[] = []
+  alice.on('connection', (s) => states.push(s))
+  world.backend.hubStartGate = null
+  open()
+  await world.settle()
+  expect(states).toEqual(['disconnected', 'connected'])
+})
+
+test('presence is cleared while reconnecting and queried again after', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  await send(alice, bob.user.id, ['hi'])
+  await bob.sync()
+  expect(bob.onlineUsers.has(alice.user.id)).toBe(true)
+  const events: [string, boolean][] = []
+  bob.on('presence', (id, online) => events.push([id, online]))
+
+  world.hubs.get(bob.user.id)!.emit('reconnecting')
+  expect(bob.onlineUsers.size).toBe(0)
+  world.hubs.get(bob.user.id)!.emit('reconnected')
+  await world.settle()
+  expect(bob.onlineUsers.has(alice.user.id)).toBe(true)
+  expect(events).toEqual([
+    [alice.user.id, false],
+    [alice.user.id, true],
+  ])
+})
+
+test('conversationsChanged comes from sync, not from every stored message', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  await world.settle()
+  let changed = 0
+  bob.on('conversationsChanged', () => (changed += 1))
+  await send(alice, bob.user.id, ['one', 'two'])
+  expect(changed).toBe(0)
+  await bob.sync()
+  expect(changed).toBe(1)
+})
+
 describe.each([
   ['10 minutes fast', 10 * MINUTE],
   ['10 minutes slow', -10 * MINUTE],

@@ -36,6 +36,8 @@ export class FakeBackend {
   readonly messageLists: { userId: string; partnerId: string }[] = []
   /** Upcoming hub `start()` calls that fail. */
   failHubStarts = 0
+  /** While set, hub `start()` waits for it. */
+  hubStartGate: Promise<void> | null = null
   /** Upcoming hub `SendMessage` calls that fail before reaching the server. */
   failHubSends = 0
   /** Partners whose message list fails for every caller. */
@@ -290,6 +292,7 @@ export class FakeHub implements ChatHub {
 
   async start(): Promise<void> {
     this.startCalls += 1
+    await this.backend.hubStartGate
     if (this.backend.failHubStarts > 0) {
       this.backend.failHubStarts -= 1
       throw new Error('Failed to connect')

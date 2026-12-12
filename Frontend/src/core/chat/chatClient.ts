@@ -68,7 +68,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   private readonly subscriptions: (() => void)[] = []
   private readonly tasks = new Set<Promise<void>>()
   private readonly names = new Map<string, string>()
-  private state: ConnectionState = 'disconnected'
+  private state: ConnectionState = 'connecting'
   private stopped = false
   private stopping: Promise<void> | null = null
   private cancelWait: (() => void) | null = null
@@ -290,6 +290,7 @@ export class ChatClient extends Emitter<ChatEvents> {
         stores: this.stores,
         pipeline: this.pipeline,
       })
+      this.emit('conversationsChanged')
       if (!this.synced) {
         this.synced = true
         await this.pipeline.failOrphans()
@@ -325,6 +326,8 @@ export class ChatClient extends Emitter<ChatEvents> {
   private setConnection(state: ConnectionState): void {
     if (this.state === state) return
     this.state = state
+    // Presence is only known while connected; the next connect queries it again.
+    if (state !== 'connected') for (const id of this.onlineUsers) this.setPresence(id, false)
     this.emit('connection', state)
   }
 
