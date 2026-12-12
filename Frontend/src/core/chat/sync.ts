@@ -1,7 +1,8 @@
+import { SessionSuspendedError } from '../api/auth'
 import type { Api } from '../api/endpoints'
 import type { ConversationDto, MessageDto } from '../api/types'
 import type { Stores } from '../storage/stores'
-import type { MessagePipeline } from './pipeline'
+import { ClientStoppedError, type MessagePipeline } from './pipeline'
 
 const CONVERSATION_PAGE = 100
 const MESSAGE_PAGE = 50
@@ -21,8 +22,9 @@ export type SyncDeps = {
  * creation cutoff), then received oldest first, as the ratchet needs. Known messages above the
  * marker are skipped, not a stopping point: a live message stored before sync reaches the
  * conversation must not hide older ones. Conversations run one at a time; one that fails keeps
- * its marker and is retried by the next sync. Rejects only if the conversation list cannot be
- * loaded. Returns the conversations.
+ * its marker and is retried by the next sync. Rejects if the conversation list cannot be loaded,
+ * or as soon as the client is stopping or auth is suspended: no later conversation can succeed.
+ * Returns the conversations.
  */
 export async function syncAll(deps: SyncDeps): Promise<ConversationDto[]> {
   const conversations = await loadConversations(deps)
@@ -35,7 +37,8 @@ export async function syncAll(deps: SyncDeps): Promise<ConversationDto[]> {
     try {
       for (const m of await collectNew(deps, partnerId, marker)) await deps.pipeline.receive(m)
       await deps.stores.sync.set(partnerId, c.lastMessageAt)
-    } catch {
+    } catch (e) {
+      if (e instanceof ClientStoppedError || e instanceof SessionSuspendedError) throw e
       // Marker unchanged: this conversation is fetched again next time.
     }
   }

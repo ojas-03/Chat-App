@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { ChatClient } from '@/core/chat/chatClient'
-import { MessagePipeline } from '@/core/chat/pipeline'
+import { SessionSuspendedError } from '@/core/api/auth'
+import type { ConversationDto } from '@/core/api/types'
+import { ClientStoppedError, MessagePipeline } from '@/core/chat/pipeline'
+import { syncAll } from '@/core/chat/sync'
 import { SessionManager } from '@/core/crypto/sessionManager'
 import type { StoredMessage } from '@/core/storage/stores'
 import { World } from '../fakes/fakeBackend'
@@ -228,6 +231,31 @@ test('one failing conversation in sync does not block the others', async () => {
   world.backend.failMessageLists.clear()
   await back.sync()
   expect((await chat(back, carol.user.id)).map((m) => m.body)).toEqual(['from carol'])
+})
+
+test.each([
+  ['the client is stopping', () => new ClientStoppedError()],
+  ['auth is suspended (another tab took over)', () => new SessionSuspendedError()],
+])('sync gives up on the remaining conversations when %s', async (_name, error) => {
+  const conversation = (id: string) =>
+    ({ user: { id }, lastMessageAt: '2030-01-01T00:00:00Z' }) as ConversationDto
+  const list = vi.fn<() => Promise<never>>(() => Promise.reject(error()))
+  const run = syncAll({
+    api: {
+      conversations: {
+        list: () =>
+          Promise.resolve({ items: [conversation('a'), conversation('b')], nextCursor: null }),
+      },
+      messages: { list },
+    },
+    stores: {
+      sync: { get: () => Promise.resolve(undefined), set: vi.fn<() => Promise<void>>() },
+      messages: { getByServerId: () => Promise.resolve(undefined) },
+    } as never,
+    pipeline: { cutoff: 0, receive: vi.fn<() => Promise<null>>() } as never,
+  })
+  await expect(run).rejects.toBeInstanceOf(error().constructor)
+  expect(list).toHaveBeenCalledOnce()
 })
 
 test('hub start failure does not reject start; it retries, then syncs', async () => {
