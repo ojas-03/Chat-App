@@ -1,0 +1,62 @@
+import Dexie, { type EntityTable } from 'dexie'
+import type { Sealed } from './sealing'
+
+export type MetaRow = { key: string; value: CryptoKey }
+export type OwnKeysRow = { id: 'own'; sealed: Sealed }
+export type SignedPrekeyRow = { id: number; createdAt: number; sealed: Sealed }
+export type OneTimePrekeyRow = { id: number; sealed: Sealed }
+export type SessionRow = { partnerId: string; sealed: Sealed }
+export type IdentityRow = { partnerId: string; sealed: Sealed }
+export type MessageRow = {
+  localId: string
+  serverId?: string
+  conversationId: string
+  direction: 'in' | 'out'
+  kind: string
+  status: string
+  createdAt: string
+  sealed: Sealed
+}
+export type SyncRow = { conversationId: string; lastSyncedAt: string }
+
+export type UserDatabase = Dexie & {
+  meta: EntityTable<MetaRow, 'key'>
+  ownKeys: EntityTable<OwnKeysRow, 'id'>
+  signedPrekeys: EntityTable<SignedPrekeyRow, 'id'>
+  oneTimePrekeys: EntityTable<OneTimePrekeyRow, 'id'>
+  sessions: EntityTable<SessionRow, 'partnerId'>
+  identities: EntityTable<IdentityRow, 'partnerId'>
+  messages: EntityTable<MessageRow, 'localId'>
+  sync: EntityTable<SyncRow, 'conversationId'>
+}
+
+const dbName = (userId: string) => `chatapp-${userId}`
+
+const open = new Map<string, UserDatabase>()
+
+export async function openUserDatabase(userId: string): Promise<UserDatabase> {
+  const db = new Dexie(dbName(userId)) as UserDatabase
+  db.version(1).stores({
+    meta: 'key',
+    ownKeys: 'id',
+    signedPrekeys: 'id, createdAt',
+    oneTimePrekeys: 'id',
+    sessions: 'partnerId',
+    identities: 'partnerId',
+    messages: 'localId, serverId, [conversationId+createdAt], [conversationId+direction]',
+    sync: 'conversationId',
+  })
+  await db.open()
+  open.set(userId, db)
+  return db
+}
+
+export async function deleteUserDatabase(userId: string): Promise<void> {
+  open.get(userId)?.close()
+  open.delete(userId)
+  await Dexie.delete(dbName(userId))
+}
+
+export function userDatabaseExists(userId: string): Promise<boolean> {
+  return Dexie.exists(dbName(userId))
+}

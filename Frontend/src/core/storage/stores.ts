@@ -1,0 +1,233 @@
+import Dexie from 'dexie'
+import type { KeyPair } from '../crypto/primitives'
+import type { X3dhHeader } from '../crypto/envelope'
+import type { RatchetState } from '../crypto/ratchet'
+import type { MessageRow, UserDatabase } from './db'
+import type { Sealer } from './sealing'
+
+export type OwnKeys = {
+  identity: KeyPair
+  createdAt: number
+  nextPrekeyId: number
+  signedPrekeyId: number
+  signedPrekeyCreatedAt: number
+}
+
+export type SessionState = RatchetState & { initEk: string }
+
+export type SessionRecord = {
+  partnerId: string
+  active: SessionState
+  previous: SessionState[]
+  partnerIdentityKey: string
+  pendingPrekey: X3dhHeader | null
+}
+
+export type StoredIdentity = { identityKey: string; verified: boolean }
+
+export type StoredMessage = {
+  localId: string
+  serverId?: string
+  conversationId: string
+  direction: 'in' | 'out'
+  kind: 'text' | 'image' | 'system' | 'undecryptable' | 'unavailable'
+  body?: string
+  imageUrl?: string
+  envelope?: string
+  status: 'sending' | 'sent' | 'failed' | 'received'
+  createdAt: string
+  /** `${dh}:${n}` */
+  ratchetKey?: string
+}
+
+type SealedMessageFields = Pick<StoredMessage, 'body' | 'imageUrl' | 'envelope' | 'ratchetKey'>
+const SEALED_FIELDS = ['body', 'imageUrl', 'envelope', 'ratchetKey'] as const
+
+export type KeyStore = {
+  getOwnKeys(): Promise<OwnKeys | undefined>
+  saveOwnKeys(k: OwnKeys): Promise<void>
+  putSignedPrekey(id: number, pair: KeyPair, createdAt: number): Promise<void>
+  getSignedPrekey(id: number): Promise<KeyPair | undefined>
+  deleteSignedPrekeysOlderThan(ts: number): Promise<void>
+  putOneTimePrekeys(list: { id: number; pair: KeyPair }[]): Promise<void>
+  takeOneTimePrekey(id: number): Promise<KeyPair | undefined>
+}
+
+export type SessionStore = {
+  get(partnerId: string): Promise<SessionRecord | undefined>
+  put(record: SessionRecord): Promise<void>
+  delete(partnerId: string): Promise<void>
+}
+
+export type IdentityStore = {
+  get(partnerId: string): Promise<StoredIdentity | undefined>
+  put(partnerId: string, value: StoredIdentity): Promise<void>
+}
+
+export type MessageStore = {
+  add(m: StoredMessage): Promise<void>
+  update(localId: string, patch: Partial<Omit<StoredMessage, 'localId'>>): Promise<void>
+  getByServerId(id: string): Promise<StoredMessage | undefined>
+  findPendingByEnvelope(
+    conversationId: string,
+    envelope: string,
+  ): Promise<StoredMessage | undefined>
+  page(conversationId: string, before: string | undefined, limit: number): Promise<StoredMessage[]>
+  latest(conversationId: string): Promise<StoredMessage | undefined>
+}
+
+export type SyncStore = {
+  get(conversationId: string): Promise<string | undefined>
+  set(conversationId: string, iso: string): Promise<void>
+}
+
+export type Stores = {
+  keys: KeyStore
+  sessions: SessionStore
+  identities: IdentityStore
+  messages: MessageStore
+  sync: SyncStore
+}
+
+export function createStores(db: UserDatabase, sealer: Sealer): Stores {
+  const keys: KeyStore = {
+    async getOwnKeys() {
+      const row = await db.ownKeys.get('own')
+      return row && sealer.open<OwnKeys>(row.sealed)
+    },
+    async saveOwnKeys(k) {
+      await db.ownKeys.put({ id: 'own', sealed: await sealer.seal(k) })
+    },
+    async putSignedPrekey(id, pair, createdAt) {
+      await db.signedPrekeys.put({ id, createdAt, sealed: await sealer.seal(pair) })
+    },
+    async getSignedPrekey(id) {
+      const row = await db.signedPrekeys.get(id)
+      return row && sealer.open<KeyPair>(row.sealed)
+    },
+    async deleteSignedPrekeysOlderThan(ts) {
+      await db.signedPrekeys.where('createdAt').below(ts).delete()
+    },
+    async putOneTimePrekeys(list) {
+      const rows = await Promise.all(
+        list.map(async ({ id, pair }) => ({ id, sealed: await sealer.seal(pair) })),
+      )
+      await db.oneTimePrekeys.bulkPut(rows)
+    },
+    async takeOneTimePrekey(id) {
+      const row = await db.transaction('rw', db.oneTimePrekeys, async () => {
+        const r = await db.oneTimePrekeys.get(id)
+        if (r) await db.oneTimePrekeys.delete(id)
+        return r
+      })
+      return row && sealer.open<KeyPair>(row.sealed)
+    },
+  }
+
+  const sessions: SessionStore = {
+    async get(partnerId) {
+      const row = await db.sessions.get(partnerId)
+      return row && sealer.open<SessionRecord>(row.sealed)
+    },
+    async put(record) {
+      await db.sessions.put({ partnerId: record.partnerId, sealed: await sealer.seal(record) })
+    },
+    async delete(partnerId) {
+      await db.sessions.delete(partnerId)
+    },
+  }
+
+  const identities: IdentityStore = {
+    async get(partnerId) {
+      const row = await db.identities.get(partnerId)
+      return row && sealer.open<StoredIdentity>(row.sealed)
+    },
+    async put(partnerId, value) {
+      await db.identities.put({ partnerId, sealed: await sealer.seal(value) })
+    },
+  }
+
+  const pickSealed = (m: Partial<StoredMessage>): SealedMessageFields => {
+    const out: SealedMessageFields = {}
+    for (const f of SEALED_FIELDS) if (m[f] !== undefined) out[f] = m[f]
+    return out
+  }
+
+  const toRow = async (m: StoredMessage): Promise<MessageRow> => ({
+    localId: m.localId,
+    serverId: m.serverId,
+    conversationId: m.conversationId,
+    direction: m.direction,
+    kind: m.kind,
+    status: m.status,
+    createdAt: m.createdAt,
+    sealed: await sealer.seal(pickSealed(m)),
+  })
+
+  const fromRow = async (row: MessageRow): Promise<StoredMessage> => {
+    const { sealed, ...clear } = row
+    const fields = await sealer.open<SealedMessageFields>(sealed)
+    if (clear.serverId === undefined) delete clear.serverId
+    return { ...clear, ...fields } as StoredMessage
+  }
+
+  const messages: MessageStore = {
+    async add(m) {
+      await db.messages.put(await toRow(m))
+    },
+    async update(localId, patch) {
+      const row = await db.messages.get(localId)
+      if (!row) return
+      const current = await fromRow(row)
+      const merged: StoredMessage = { ...current, ...patch, localId }
+      const touchesSealed = SEALED_FIELDS.some((f) => f in patch)
+      const next = await toRow(merged)
+      if (!touchesSealed) next.sealed = row.sealed
+      await db.messages.put(next)
+    },
+    async getByServerId(id) {
+      const row = await db.messages.where('serverId').equals(id).first()
+      return row && fromRow(row)
+    },
+    async findPendingByEnvelope(conversationId, envelope) {
+      const rows = await db.messages
+        .where('[conversationId+direction]')
+        .equals([conversationId, 'out'])
+        .filter((r) => r.status === 'sending' || r.status === 'failed')
+        .toArray()
+      for (const row of rows) {
+        const m = await fromRow(row)
+        if (m.envelope === envelope) return m
+      }
+      return undefined
+    },
+    async page(conversationId, before, limit) {
+      const rows = await db.messages
+        .where('[conversationId+createdAt]')
+        .between(
+          [conversationId, Dexie.minKey],
+          [conversationId, before ?? Dexie.maxKey],
+          true,
+          false,
+        )
+        .reverse()
+        .limit(limit)
+        .toArray()
+      return Promise.all(rows.map(fromRow))
+    },
+    async latest(conversationId) {
+      return (await messages.page(conversationId, undefined, 1))[0]
+    },
+  }
+
+  const sync: SyncStore = {
+    async get(conversationId) {
+      return (await db.sync.get(conversationId))?.lastSyncedAt
+    },
+    async set(conversationId, iso) {
+      await db.sync.put({ conversationId, lastSyncedAt: iso })
+    },
+  }
+
+  return { keys, sessions, identities, messages, sync }
+}
