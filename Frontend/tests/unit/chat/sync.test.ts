@@ -1,0 +1,224 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { ChatClient } from '@/core/chat/chatClient'
+import { MessagePipeline } from '@/core/chat/pipeline'
+import { SessionManager } from '@/core/crypto/sessionManager'
+import type { StoredMessage } from '@/core/storage/stores'
+import { World } from '../fakes/fakeBackend'
+
+const MINUTE = 60 * 1000
+
+let world: World
+
+beforeEach(() => {
+  world = new World()
+})
+
+afterEach(async () => {
+  world.backend.failHubStarts = 0
+  await world.dispose()
+  vi.restoreAllMocks()
+})
+
+async function chat(client: ChatClient, partnerId: string): Promise<StoredMessage[]> {
+  return (await client.stores.messages.page(partnerId, undefined, 1000)).reverse()
+}
+
+async function send(from: ChatClient, to: string, bodies: string[]): Promise<StoredMessage[]> {
+  const out: StoredMessage[] = []
+  for (const body of bodies) {
+    world.clock += 1000
+    out.push(await from.pipeline.sendText(to, body))
+  }
+  await world.settle()
+  return out
+}
+
+const range = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}${i}`)
+
+test('sync after 120 offline messages decrypts all, oldest first', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await world.stop(bob)
+  const sent = await send(alice, bobId, range(120, 'm'))
+
+  const decrypt = vi.spyOn(SessionManager.prototype, 'decrypt')
+  const back = await world.start('bob')
+  await world.settle()
+
+  expect(decrypt.mock.calls.map((c) => c[1])).toEqual(sent.map((m) => m.envelope))
+  const atBob = await chat(back, alice.user.id)
+  expect(atBob.map((m) => m.body)).toEqual(range(120, 'm'))
+  expect(atBob.every((m) => m.kind === 'text' && m.status === 'received')).toBe(true)
+  expect(world.backend.messageLists.filter((l) => l.userId === bobId)).toHaveLength(3)
+  expect(await back.stores.sync.get(alice.user.id)).toBe(world.backend.messages.at(-1)!.createdAt)
+})
+
+test('sync stops at the first known message', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await send(alice, bobId, range(60, 'live'))
+  expect(await chat(bob, alice.user.id)).toHaveLength(60)
+  await world.stop(bob)
+  await send(alice, bobId, range(3, 'away'))
+
+  const receive = vi.spyOn(MessagePipeline.prototype, 'receive')
+  const back = await world.start('bob')
+  await world.settle()
+
+  // One page (newest 50) holds the 3 new ones and a known id, so the older page is never fetched.
+  expect(world.backend.messageLists.filter((l) => l.userId === bobId)).toHaveLength(1)
+  expect(receive.mock.calls.map((c) => c[0].text)).toEqual(
+    world.backend.messages.slice(-3).map((m) => m.text),
+  )
+  expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual([
+    ...range(60, 'live'),
+    ...range(3, 'away'),
+  ])
+})
+
+test('messages older than key creation minus 5 minutes are skipped', async () => {
+  const t0 = world.clock
+  const alice = await world.start('alice')
+  const bobId = world.addUser('bob')
+  const cutoff = t0 + 10 * MINUTE - 5 * MINUTE
+  world.backend.post(alice.user.id, bobId, 'ancient', null, t0)
+  world.backend.post(alice.user.id, bobId, 'just too old', null, cutoff - 1)
+  const kept = world.backend.post(alice.user.id, bobId, 'in the window', null, cutoff)
+
+  world.clock = t0 + 10 * MINUTE
+  const bob = await world.start('bob')
+  await world.settle()
+
+  expect((await chat(bob, alice.user.id)).map((m) => [m.serverId, m.kind])).toEqual([
+    [kept.id, 'undecryptable'],
+  ])
+  const late = world.backend.post(alice.user.id, bobId, 'old but pushed live', null, cutoff - 1)
+  await world.settle()
+  expect(await bob.pipeline.receive(late)).toBeNull()
+  expect(await chat(bob, alice.user.id)).toHaveLength(1)
+})
+
+test('one failing conversation in sync does not block the others', async () => {
+  const alice = await world.start('alice')
+  const carol = await world.start('carol')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await world.stop(bob)
+  await send(alice, bobId, ['from alice'])
+  await send(carol, bobId, ['from carol']) // newest, so synced first
+  world.backend.failMessageLists.add(carol.user.id)
+
+  const back = await world.start('bob')
+  await world.settle()
+
+  expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual(['from alice'])
+  expect(await chat(back, carol.user.id)).toHaveLength(0)
+  expect(await back.stores.sync.get(carol.user.id)).toBeUndefined()
+  expect(await back.stores.sync.get(alice.user.id)).toBeDefined()
+
+  world.backend.failMessageLists.clear()
+  await back.sync()
+  expect((await chat(back, carol.user.id)).map((m) => m.body)).toEqual(['from carol'])
+})
+
+test('hub start failure does not reject start; it retries, then syncs', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await world.stop(bob)
+  await send(alice, bobId, ['while you were away'])
+
+  world.backend.failHubStarts = 2
+  const back = await world.start('bob', { retryDelaysMs: [5] })
+  expect(back.connectionState).toBe('disconnected')
+  const states: string[] = []
+  back.on('connection', (s) => states.push(s))
+  await world.settle()
+
+  expect(world.hubs.get(bobId)!.startCalls).toBe(3)
+  expect(states).toEqual(['connected'])
+  expect(back.connectionState).toBe('connected')
+  expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual(['while you were away'])
+})
+
+test('stop cancels the background hub retry', async () => {
+  world.backend.failHubStarts = Number.POSITIVE_INFINITY
+  const alice = await world.start('alice', { retryDelaysMs: [5] })
+  await alice.stop()
+  const calls = world.hubs.get(alice.user.id)!.startCalls
+  await new Promise((r) => setTimeout(r, 30))
+  expect(world.hubs.get(alice.user.id)!.startCalls).toBe(calls)
+  await alice.idle()
+})
+
+test('after the first sync, own messages left sending by a crash become failed and retryable', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await world.settle()
+  const envelope = await alice.sessions.encrypt(bobId, { type: 'text', body: 'orphan' })
+  await alice.stores.messages.add({
+    localId: 'orphan-1',
+    conversationId: bobId,
+    direction: 'out',
+    kind: 'text',
+    body: 'orphan',
+    envelope,
+    status: 'sending',
+    createdAt: new Date(world.clock).toISOString(),
+  })
+  await world.stop(alice)
+
+  const back = await world.start('alice')
+  await world.settle()
+  expect((await back.stores.messages.get('orphan-1'))!.status).toBe('failed')
+
+  await back.pipeline.retry('orphan-1')
+  await world.settle()
+  expect((await back.stores.messages.get('orphan-1'))!.status).toBe('sent')
+  expect((await chat(bob, back.user.id)).map((m) => m.body)).toEqual(['orphan'])
+})
+
+test('hub reconnect reports the connection state and syncs missed messages', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await send(alice, bobId, ['live'])
+  const states: string[] = []
+  bob.on('connection', (s) => states.push(s))
+
+  // Pushed while bob's connection was down: stored on the server, never delivered.
+  const envelope = await alice.sessions.encrypt(bobId, { type: 'text', body: 'missed' })
+  world.clock += 1000
+  world.backend.store(alice.user.id, bobId, envelope, null)
+  world.hubs.get(bobId)!.reconnect()
+  await world.settle()
+
+  expect(states).toEqual(['reconnecting', 'connected'])
+  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['live', 'missed'])
+})
+
+test('presence: partners queried on connect, then live online/offline events', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const aliceId = alice.user.id
+  await send(alice, bob.user.id, ['hi'])
+  const events: [string, boolean][] = []
+  bob.on('presence', (id, online) => events.push([id, online]))
+  await bob.sync()
+  expect(bob.onlineUsers.has(aliceId)).toBe(true)
+
+  await world.stop(alice)
+  expect(bob.onlineUsers.has(aliceId)).toBe(false)
+  const back = await world.start('alice')
+  await world.settle()
+  expect(bob.onlineUsers.has(aliceId)).toBe(true)
+  expect(events).toEqual([
+    [aliceId, true],
+    [aliceId, false],
+    [aliceId, true],
+  ])
+  expect(back.onlineUsers.has(bob.user.id)).toBe(true)
+})

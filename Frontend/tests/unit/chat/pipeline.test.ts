@@ -1,0 +1,323 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import type { ChatClient } from '@/core/chat/chatClient'
+import { InvalidImageError } from '@/core/chat/pipeline'
+import { parseEnvelope, serializeEnvelope } from '@/core/crypto/envelope'
+import { randomBytes } from '@/core/crypto/primitives'
+import { b64u } from '@/core/encoding'
+import { userDatabaseExists } from '@/core/storage/db'
+import type { StoredMessage } from '@/core/storage/stores'
+import { World } from '../fakes/fakeBackend'
+
+let world: World
+
+beforeEach(() => {
+  world = new World()
+})
+
+afterEach(async () => {
+  await world.dispose()
+  vi.restoreAllMocks()
+})
+
+/** The conversation as stored on `client`'s device, oldest first. */
+async function chat(client: ChatClient, partnerId: string): Promise<StoredMessage[]> {
+  return (await client.stores.messages.page(partnerId, undefined, 1000)).reverse()
+}
+
+async function pair(): Promise<[ChatClient, ChatClient]> {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  await world.settle()
+  return [alice, bob]
+}
+
+const lastServerMessage = () => world.backend.messages.at(-1)!
+
+test('text sent by alice arrives decrypted at bob and is stored once despite the echo', async () => {
+  const [alice, bob] = await pair()
+  const bobAdded: StoredMessage[] = []
+  bob.on('messageAdded', (m) => bobAdded.push(m))
+
+  const sent = await alice.pipeline.sendText(bob.user.id, 'hello bob')
+  await world.settle()
+
+  const server = lastServerMessage()
+  expect(sent).toMatchObject({ status: 'sent', serverId: server.id, createdAt: server.createdAt })
+  expect(await chat(alice, bob.user.id)).toEqual([
+    expect.objectContaining({
+      localId: sent.localId,
+      direction: 'out',
+      kind: 'text',
+      body: 'hello bob',
+      status: 'sent',
+      serverId: server.id,
+    }),
+  ])
+  const atBob = await chat(bob, alice.user.id)
+  expect(atBob).toEqual([
+    expect.objectContaining({
+      serverId: server.id,
+      conversationId: alice.user.id,
+      direction: 'in',
+      kind: 'text',
+      body: 'hello bob',
+      status: 'received',
+      envelope: server.text,
+      createdAt: server.createdAt,
+    }),
+  ])
+  expect(atBob[0]!.ratchetKey).toMatch(/^[\w-]+:0$/)
+  expect(bobAdded.map((m) => m.body)).toEqual(['hello bob'])
+
+  await bob.pipeline.sendText(alice.user.id, 'hi alice')
+  await world.settle()
+  expect((await chat(alice, bob.user.id)).map((m) => [m.direction, m.body])).toEqual([
+    ['out', 'hello bob'],
+    ['in', 'hi alice'],
+  ])
+})
+
+test('server stores only the envelope, never the plaintext', async () => {
+  const [alice, bob] = await pair()
+  const sent = await alice.pipeline.sendText(bob.user.id, 'secret words')
+  await world.settle()
+
+  const server = lastServerMessage()
+  expect(server.text).not.toContain('secret')
+  expect(server.text).toBe(sent.envelope)
+  expect(parseEnvelope(server.text!).t).toBe('prekey')
+})
+
+test('hub failure marks failed; retry re-sends the same envelope and bob stores it once', async () => {
+  const [alice, bob] = await pair()
+  const updates: StoredMessage[] = []
+  alice.on('messageUpdated', (m) => updates.push(m))
+  world.backend.failHubSends = 1
+
+  const failed = await alice.pipeline.sendText(bob.user.id, 'are you there')
+  expect(failed.status).toBe('failed')
+  expect(world.backend.messages).toHaveLength(0)
+  expect((await alice.stores.messages.get(failed.localId))!.status).toBe('failed')
+
+  const retried = await alice.pipeline.retry(failed.localId)
+  await world.settle()
+
+  expect(world.backend.messages).toHaveLength(1)
+  expect(lastServerMessage().text).toBe(failed.envelope)
+  expect(retried).toMatchObject({ status: 'sent', serverId: lastServerMessage().id })
+  expect(updates.map((m) => m.status)).toEqual(['failed', 'sending', 'sent'])
+  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['are you there'])
+
+  // A message that is not failed is not sent again.
+  expect((await alice.pipeline.retry(failed.localId)).status).toBe('sent')
+  expect(world.backend.messages).toHaveLength(1)
+})
+
+test('echo before ack and ack before echo both give one row marked sent', async () => {
+  const [alice, bob] = await pair()
+  const receive = vi.spyOn(alice.pipeline, 'receive')
+
+  for (const echo of ['first', 'last'] as const) {
+    world.backend.echo = echo
+    receive.mockClear()
+    const sent = await alice.pipeline.sendText(bob.user.id, `echo ${echo}`)
+    await world.settle()
+
+    const server = lastServerMessage()
+    const rows = (await chat(alice, bob.user.id)).filter((m) => m.body === `echo ${echo}`)
+    expect(rows).toEqual([
+      expect.objectContaining({
+        localId: sent.localId,
+        status: 'sent',
+        serverId: server.id,
+        createdAt: server.createdAt,
+      }),
+    ])
+    expect(sent).toMatchObject({ status: 'sent', serverId: server.id })
+    // The echo matched the pending row (first) or found the id the ack had stored (last).
+    const echoed = (await receive.mock.results[0]!.value) as StoredMessage | null
+    expect(echoed?.localId ?? null).toBe(echo === 'first' ? sent.localId : null)
+  }
+  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['echo first', 'echo last'])
+})
+
+test('a re-sent duplicate envelope is ignored without a row', async () => {
+  const [alice, bob] = await pair()
+  const sent = await alice.pipeline.sendText(bob.user.id, 'once')
+  await world.settle()
+
+  const copy = world.backend.post(alice.user.id, bob.user.id, sent.envelope!)
+  await world.settle()
+
+  expect(await bob.stores.messages.getByServerId(copy.id)).toBeUndefined()
+  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['once'])
+})
+
+test('a prekey message for an older identity of this account gives no row and reports staleDevice', async () => {
+  const [alice, bob] = await pair()
+  const sent = await alice.pipeline.sendText(bob.user.id, 'first')
+  await world.settle()
+  let stale = 0
+  bob.on('staleDevice', () => (stale += 1))
+
+  const env = parseEnvelope(sent.envelope!)
+  env.x3dh!.rik = b64u.encode(randomBytes(32))
+  const dto = world.backend.post(alice.user.id, bob.user.id, serializeEnvelope(env))
+  await world.settle()
+
+  expect(stale).toBe(1)
+  expect(await bob.stores.messages.getByServerId(dto.id)).toBeUndefined()
+  expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+})
+
+test('undecryptable message is stored as a visible placeholder', async () => {
+  const [alice, bob] = await pair()
+  const garbage = world.backend.post(alice.user.id, bob.user.id, 'not an envelope')
+  const sent = await alice.pipeline.sendText(bob.user.id, 'real one')
+  await world.settle()
+  // A fresh ratchet position: a tampered copy of an already-read one is just a duplicate.
+  const next = await alice.sessions.encrypt(bob.user.id, { type: 'text', body: 'tampered' })
+  const env = parseEnvelope(next)
+  const c = b64u.decode(env.c)
+  c[0]! ^= 1
+  env.c = b64u.encode(c)
+  const tampered = world.backend.post(alice.user.id, bob.user.id, serializeEnvelope(env))
+  const image = world.backend.post(alice.user.id, bob.user.id, 'bad caption', 'https://img.test/1')
+  await world.settle()
+
+  const atBob = await chat(bob, alice.user.id)
+  expect(atBob.map((m) => [m.serverId, m.kind, m.body])).toEqual([
+    [garbage.id, 'undecryptable', undefined],
+    [sent.serverId, 'text', 'real one'],
+    [tampered.id, 'undecryptable', undefined],
+    [image.id, 'image', undefined],
+  ])
+  expect(atBob[3]!.imageUrl).toBe('https://img.test/1')
+
+  // The same server id is not stored twice.
+  expect(await bob.pipeline.receive(garbage)).toBeNull()
+  expect(await chat(bob, alice.user.id)).toHaveLength(4)
+})
+
+test('IdentityKeyChanged adds a system line and the next send uses the new bundle', async () => {
+  const [alice, bob] = await pair()
+  const bobId = bob.user.id
+  await alice.pipeline.sendText(bobId, 'before')
+  await world.settle()
+  const changed: string[] = []
+  alice.on('identityChanged', (id) => changed.push(id))
+
+  // Bob signs in on a new browser: a new identity is uploaded and alice's hub is told.
+  world.clock += 10 * 60 * 1000
+  await bob.signOutAndWipe()
+  const newBob = await world.start('bob')
+  await world.settle()
+
+  expect(changed).toEqual([bobId])
+  const atAlice = await chat(alice, bobId)
+  expect(atAlice.at(-1)).toMatchObject({
+    kind: 'system',
+    direction: 'in',
+    status: 'received',
+    body: "Bob's security code changed",
+    createdAt: new Date(world.clock).toISOString(),
+  })
+  expect(atAlice.filter((m) => m.kind === 'system')).toHaveLength(1)
+
+  const after = await alice.pipeline.sendText(bobId, 'after')
+  await world.settle()
+  expect(parseEnvelope(after.envelope!).x3dh!.rik).toBe(
+    world.backend.keys.bundles.get(bobId)!.identityPublicKey,
+  )
+  expect((await chat(newBob, alice.user.id)).map((m) => [m.kind, m.body])).toEqual([
+    ['text', 'after'],
+  ])
+})
+
+test('image with caption: url kept, caption decrypted', async () => {
+  const [alice, bob] = await pair()
+  const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+
+  const sent = await alice.pipeline.sendImage(bob.user.id, png, 'look at this')
+  await world.settle()
+
+  const server = lastServerMessage()
+  expect(server.imageUrl).toBeTruthy()
+  expect(server.text).not.toContain('look')
+  expect(sent).toMatchObject({
+    kind: 'image',
+    status: 'sent',
+    serverId: server.id,
+    imageUrl: server.imageUrl,
+    body: 'look at this',
+  })
+  expect(await chat(alice, bob.user.id)).toHaveLength(1)
+  expect(await chat(bob, alice.user.id)).toEqual([
+    expect.objectContaining({
+      kind: 'image',
+      imageUrl: server.imageUrl,
+      body: 'look at this',
+      status: 'received',
+    }),
+  ])
+
+  const plain = await alice.pipeline.sendImage(bob.user.id, png)
+  await world.settle()
+  expect(lastServerMessage().text).toBeNull()
+  expect((await bob.stores.messages.getByServerId(plain.serverId!))!).toMatchObject({
+    kind: 'image',
+    imageUrl: lastServerMessage().imageUrl,
+  })
+})
+
+test('invalid images are rejected before encrypting or uploading', async () => {
+  const [alice, bob] = await pair()
+  const encrypt = vi.spyOn(alice.sessions, 'encrypt')
+  const text = new Blob(['hi'], { type: 'text/plain' })
+  const huge = new Blob([new Uint8Array(5 * 1024 * 1024 + 1)], { type: 'image/jpeg' })
+
+  await expect(alice.pipeline.sendImage(bob.user.id, text, 'c')).rejects.toBeInstanceOf(
+    InvalidImageError,
+  )
+  await expect(alice.pipeline.sendImage(bob.user.id, huge, 'c')).rejects.toBeInstanceOf(
+    InvalidImageError,
+  )
+  expect(encrypt).not.toHaveBeenCalled()
+  expect(world.backend.messages).toHaveLength(0)
+  expect(await chat(alice, bob.user.id)).toHaveLength(0)
+})
+
+test('a failed image upload throws and stores nothing', async () => {
+  const [alice] = await pair()
+  const ghost = world.id('ghost')
+  const gif = new Blob([new Uint8Array(3)], { type: 'image/gif' })
+  await expect(alice.pipeline.sendImage(ghost, gif)).rejects.toThrow('Recipient not found')
+  expect(await chat(alice, ghost)).toHaveLength(0)
+})
+
+test('safety numbers match on both sides and verification is stored', async () => {
+  const [alice, bob] = await pair()
+  await expect(alice.safetyNumber(bob.user.id)).rejects.toThrow('No security code yet')
+  await alice.pipeline.sendText(bob.user.id, 'hi')
+  await world.settle()
+
+  const a = await alice.safetyNumber(bob.user.id)
+  expect(a).toMatch(/^\d{60}$/)
+  expect(await bob.safetyNumber(alice.user.id)).toBe(a)
+
+  await alice.setVerified(bob.user.id, true)
+  expect((await alice.stores.identities.get(bob.user.id))!.verified).toBe(true)
+  await alice.setVerified(bob.user.id, false)
+  expect((await alice.stores.identities.get(bob.user.id))!.verified).toBe(false)
+})
+
+test('signOutAndWipe deletes the local database; stop keeps it', async () => {
+  const [alice, bob] = await pair()
+  await world.stop(bob)
+  expect(await userDatabaseExists(bob.user.id)).toBe(true)
+
+  await alice.signOutAndWipe()
+  expect(world.logouts).toEqual([alice.user.id])
+  expect(await userDatabaseExists(alice.user.id)).toBe(false)
+  expect(world.backend.isOnline(alice.user.id)).toBe(false)
+})

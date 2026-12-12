@@ -72,6 +72,7 @@ export type IdentityStore = {
 export type MessageStore = {
   add(m: StoredMessage): Promise<void>
   update(localId: string, patch: Partial<Omit<StoredMessage, 'localId'>>): Promise<void>
+  get(localId: string): Promise<StoredMessage | undefined>
   getByServerId(id: string): Promise<StoredMessage | undefined>
   findPendingByEnvelope(
     conversationId: string,
@@ -79,6 +80,8 @@ export type MessageStore = {
   ): Promise<StoredMessage | undefined>
   page(conversationId: string, before: string | undefined, limit: number): Promise<StoredMessage[]>
   latest(conversationId: string): Promise<StoredMessage | undefined>
+  /** Own messages still marked *sending*, in every conversation. */
+  pendingOutgoing(): Promise<StoredMessage[]>
 }
 
 export type SyncStore = {
@@ -197,6 +200,10 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
       if (!touchesSealed) next.sealed = row.sealed
       await db.messages.put(next)
     },
+    async get(localId) {
+      const row = await db.messages.get(localId)
+      return row && fromRow(row)
+    },
     async getByServerId(id) {
       const row = await db.messages.where('serverId').equals(id).first()
       return row && fromRow(row)
@@ -229,6 +236,12 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     },
     async latest(conversationId) {
       return (await messages.page(conversationId, undefined, 1))[0]
+    },
+    async pendingOutgoing() {
+      const rows = await db.messages
+        .filter((r) => r.direction === 'out' && r.status === 'sending')
+        .toArray()
+      return Promise.all(rows.map(fromRow))
     },
   }
 

@@ -159,6 +159,27 @@ describe('messages', () => {
     expect(await stores.messages.findPendingByEnvelope('c1', 'I')).toBeUndefined()
     expect(await stores.messages.findPendingByEnvelope('c1', 'X')).toBeUndefined()
   })
+
+  test('get returns a message by local id', async () => {
+    await stores.messages.add(msg({ localId: 'a', body: 'hi', envelope: 'E' }))
+    expect(await stores.messages.get('a')).toMatchObject({
+      localId: 'a',
+      body: 'hi',
+      envelope: 'E',
+    })
+    expect(await stores.messages.get('missing')).toBeUndefined()
+  })
+
+  test('pendingOutgoing returns own sending messages across conversations', async () => {
+    await stores.messages.add(msg({ localId: 'p1', status: 'sending' }))
+    await stores.messages.add(msg({ localId: 'p2', conversationId: 'c2', status: 'sending' }))
+    await stores.messages.add(msg({ localId: 'f', status: 'failed' }))
+    await stores.messages.add(msg({ localId: 's', status: 'sent' }))
+    await stores.messages.add(msg({ localId: 'in', direction: 'in', status: 'received' }))
+    const pending = await stores.messages.pendingOutgoing()
+    expect(pending.map((m) => m.localId).sort()).toEqual(['p1', 'p2'])
+    expect(pending[0]!.body).toBe('hello')
+  })
 })
 
 describe('keys', () => {
