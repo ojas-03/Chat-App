@@ -398,8 +398,13 @@ export class World {
 
   async stop(client: ChatClient): Promise<void> {
     await this.settle()
-    await client.stop()
+    await this.stopNow(client)
+  }
+
+  /** Stops without waiting for deliveries or background work first (as a tab takeover does). */
+  async stopNow(client: ChatClient): Promise<void> {
     this.clients.delete(client)
+    await client.stop()
   }
 
   async dispose(): Promise<void> {

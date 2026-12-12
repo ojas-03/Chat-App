@@ -5,7 +5,7 @@ import { StaleDeviceError, type SessionManager } from '../crypto/sessionManager'
 import type { Emitter } from '../events'
 import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
-import type { StoredMessage, Stores } from '../storage/stores'
+import type { PreparedWrite, StoredMessage, Stores } from '../storage/stores'
 
 export type ConnectionState = 'connected' | 'reconnecting' | 'disconnected'
 
@@ -33,8 +33,16 @@ export class InvalidImageError extends Error {
   }
 }
 
+/** The chat was stopped in this window (sign-out, expiry, or another tab took over). */
+export class ClientStoppedError extends Error {
+  constructor(message = 'ChatApp has stopped in this window') {
+    super(message)
+    this.name = 'ClientStoppedError'
+  }
+}
+
 export type PipelineDeps = {
-  stores: Pick<Stores, 'messages'>
+  stores: Pick<Stores, 'messages' | 'prepare' | 'commit'>
   sessions: Pick<SessionManager, 'encrypt' | 'decrypt'>
   hub: Pick<ChatHub, 'sendMessage'>
   /** `POST /api/messages/{receiverId}` (multipart). */
@@ -49,54 +57,75 @@ export type PipelineDeps = {
 /** Serialises every store read-modify-write of one conversation (conversationId = partnerId). */
 const convLock = (partnerId: string) => 'conv:' + partnerId
 
+const ignore = () => {}
+
 /**
  * Send, receive and retry. Store writes for a conversation run under its `conv:` lock; network
  * calls run outside it, except the image upload. The lock is taken before SessionManager's
- * `session:` lock, never inside it.
+ * `session:` lock, never inside it. A decrypted message is stored in the same transaction as the
+ * ratchet state it consumed, so a failure loses neither: the next sync fetches it again.
  */
 export class MessagePipeline {
   /** Messages created before this (ms) are skipped. */
   readonly cutoff: number
   /** Own messages whose hub call is in flight in this instance. */
   private readonly inFlight = new Set<string>()
+  /** Public calls in progress; `close` waits for them. */
+  private readonly work = new Set<Promise<void>>()
+  private closed = false
 
   constructor(private readonly deps: PipelineDeps) {
     this.cutoff = deps.keysCreatedAt - KEY_CREATION_SKEW_MS
   }
 
-  /** Stores the message as *sending*, then sends it; resolves (never throws) on hub failure. */
-  async sendText(partnerId: string, body: string): Promise<StoredMessage> {
-    assertWithinLimit(body)
-    const envelope = await this.deps.sessions.encrypt(partnerId, { type: 'text', body })
-    const row: StoredMessage = {
-      localId: crypto.randomUUID(),
-      conversationId: partnerId,
-      direction: 'out',
-      kind: 'text',
-      body,
-      envelope,
-      status: 'sending',
-      createdAt: this.nowIso(),
-    }
-    await this.locked(partnerId, async () => {
-      await this.add(row)
+  /**
+   * Encrypts and stores the message as *sending* in one transaction, then sends it; resolves
+   * (never throws) on hub failure.
+   */
+  sendText(partnerId: string, body: string): Promise<StoredMessage> {
+    return this.run(async () => {
+      assertWithinLimit(body)
+      const row: StoredMessage = {
+        localId: crypto.randomUUID(),
+        conversationId: partnerId,
+        direction: 'out',
+        kind: 'text',
+        body,
+        status: 'sending',
+        createdAt: this.nowIso(),
+      }
+      // A new row nobody else can know yet, so no conversation lock; in flight before it is
+      // stored, so `failOrphans` leaves it alone.
       this.inFlight.add(row.localId)
+      try {
+        await this.deps.sessions.encrypt(partnerId, { type: 'text', body }, async (writes, e) => {
+          row.envelope = e.envelope
+          await this.commitWith(writes, row)
+        })
+      } catch (e) {
+        this.inFlight.delete(row.localId)
+        throw e
+      }
+      this.deps.events.emit('messageAdded', row)
+      this.deps.events.emit('conversationsChanged')
+      return this.deliver(row)
     })
-    return this.deliver(row)
   }
 
   /** Re-sends a *failed* message's stored envelope (never re-encrypts); otherwise a no-op. */
-  async retry(localId: string): Promise<StoredMessage> {
-    const found = await this.deps.stores.messages.get(localId)
-    if (!found) throw new Error('Message not found')
-    const claimed = await this.locked(found.conversationId, async () => {
-      const current = await this.deps.stores.messages.get(localId)
-      if (!current || current.status !== 'failed' || current.envelope === undefined) return null
-      this.inFlight.add(localId)
-      return this.patch(current, { status: 'sending' })
+  retry(localId: string): Promise<StoredMessage> {
+    return this.run(async () => {
+      const found = await this.deps.stores.messages.get(localId)
+      if (!found) throw new Error('Message not found')
+      const claimed = await this.locked(found.conversationId, async () => {
+        const current = await this.deps.stores.messages.get(localId)
+        if (!current || current.status !== 'failed' || current.envelope === undefined) return null
+        this.inFlight.add(localId)
+        return this.patch(current, { status: 'sending' })
+      })
+      if (!claimed) return (await this.deps.stores.messages.get(localId)) ?? found
+      return this.deliver(claimed)
     })
-    if (!claimed) return (await this.deps.stores.messages.get(localId)) ?? found
-    return this.deliver(claimed)
   }
 
   /**
@@ -104,72 +133,79 @@ export class MessagePipeline {
    * runs inside the conversation lock so the echo finds the stored id. Failures throw; nothing is
    * stored and there is no retry.
    */
-  async sendImage(partnerId: string, file: Blob, caption?: string): Promise<StoredMessage> {
-    if (!IMAGE_TYPES.includes(file.type)) {
-      throw new InvalidImageError('Only JPEG, PNG, GIF and WebP images can be sent')
-    }
-    if (file.size > MAX_IMAGE_BYTES) throw new InvalidImageError('The image must not exceed 5 MB')
-    // The backend drops a blank caption, so a whitespace-only one is not encrypted either.
-    const body = caption?.trim() ? caption : undefined
-    let envelope: string | undefined
-    if (body !== undefined) {
-      assertWithinLimit(body)
-      envelope = await this.deps.sessions.encrypt(partnerId, { type: 'text', body })
-    }
-    return this.locked(partnerId, async () => {
-      const dto = await this.deps.sendImageRest(partnerId, { text: envelope, image: file })
-      return this.add({
-        localId: crypto.randomUUID(),
-        serverId: dto.id,
-        conversationId: partnerId,
-        direction: 'out',
-        kind: 'image',
-        body,
-        imageUrl: dto.imageUrl ?? undefined,
-        envelope,
-        status: 'sent',
-        createdAt: dto.createdAt,
+  sendImage(partnerId: string, file: Blob, caption?: string): Promise<StoredMessage> {
+    return this.run(async () => {
+      if (!IMAGE_TYPES.includes(file.type)) {
+        throw new InvalidImageError('Only JPEG, PNG, GIF and WebP images can be sent')
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        throw new InvalidImageError('The image must not exceed 5 MB')
+      }
+      // The backend drops a blank caption, so a whitespace-only one is not encrypted either.
+      const body = caption?.trim() ? caption : undefined
+      let envelope: string | undefined
+      if (body !== undefined) {
+        assertWithinLimit(body)
+        envelope = await this.deps.sessions.encrypt(partnerId, { type: 'text', body })
+      }
+      return this.locked(partnerId, async () => {
+        const dto = await this.deps.sendImageRest(partnerId, { text: envelope, image: file })
+        return this.add({
+          localId: crypto.randomUUID(),
+          serverId: dto.id,
+          conversationId: partnerId,
+          direction: 'out',
+          kind: 'image',
+          body,
+          imageUrl: dto.imageUrl ?? undefined,
+          envelope,
+          status: 'sent',
+          createdAt: dto.createdAt,
+        })
       })
     })
   }
 
-  /** Stores a pushed or synced message; null when it is skipped. Idempotent per server id. */
-  async receive(dto: MessageDto): Promise<StoredMessage | null> {
-    const outgoing = dto.senderId === this.deps.me
-    const partnerId = outgoing ? dto.receiverId : dto.senderId
-    return this.locked(partnerId, async () => {
-      if (await this.deps.stores.messages.getByServerId(dto.id)) return null
-      if (Date.parse(dto.createdAt) < this.cutoff) return null
-      return outgoing ? this.receiveOwn(partnerId, dto) : this.receiveIncoming(partnerId, dto)
+  /**
+   * Stores a pushed or synced message; null when it is skipped. Idempotent per server id. Rejects
+   * when the message could not be stored: nothing about it was kept, so a later sync retries it.
+   */
+  receive(dto: MessageDto): Promise<StoredMessage | null> {
+    return this.run(async () => {
+      const outgoing = dto.senderId === this.deps.me
+      const partnerId = outgoing ? dto.receiverId : dto.senderId
+      return this.locked(partnerId, async () => {
+        if (await this.deps.stores.messages.getByServerId(dto.id)) return null
+        if (Date.parse(dto.createdAt) < this.cutoff) return null
+        return outgoing ? this.receiveOwn(partnerId, dto) : this.receiveIncoming(partnerId, dto)
+      })
     })
   }
 
   /** Adds a local system line (e.g. a security code change) to the conversation. */
   addSystemLine(partnerId: string, body: string): Promise<StoredMessage> {
-    return this.locked(partnerId, () =>
-      this.add({
-        localId: crypto.randomUUID(),
-        conversationId: partnerId,
-        direction: 'in',
-        kind: 'system',
-        body,
-        status: 'received',
-        createdAt: this.nowIso(),
-      }),
-    )
+    return this.run(() => this.locked(partnerId, () => this.addSystem(partnerId, body)))
   }
 
   /** Marks own messages left *sending* by an earlier run (e.g. a crash) as *failed*. */
-  async failOrphans(): Promise<void> {
-    for (const m of await this.deps.stores.messages.pendingOutgoing()) {
-      if (this.inFlight.has(m.localId)) continue
-      await this.locked(m.conversationId, async () => {
-        const current = await this.deps.stores.messages.get(m.localId)
-        if (current?.status === 'sending' && !this.inFlight.has(m.localId)) {
-          await this.patch(current, { status: 'failed' })
-        }
-      })
-    }
+  failOrphans(): Promise<void> {
+    return this.run(async () => {
+      for (const m of await this.deps.stores.messages.pendingOutgoing()) {
+        if (this.inFlight.has(m.localId)) continue
+        await this.locked(m.conversationId, async () => {
+          const current = await this.deps.stores.messages.get(m.localId)
+          if (current?.status === 'sending' && !this.inFlight.has(m.localId)) {
+            await this.patch(current, { status: 'failed' })
+          }
+        })
+      }
+    })
+  }
+
+  /** Refuses new calls (they reject with `ClientStoppedError`); resolves when running ones end. */
+  async close(): Promise<void> {
+    this.closed = true
+    while (this.work.size > 0) await Promise.all(this.work)
   }
 
   /** Hub send of a stored *sending* row; the caller has added it to `inFlight`. */
@@ -219,37 +255,78 @@ export class MessagePipeline {
     })
   }
 
+  /** Call inside the conversation lock. */
   private async receiveIncoming(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
-    let body: string | undefined
-    let ratchetKey: string | undefined
-    if (dto.text !== null) {
-      try {
-        const out = await this.deps.sessions.decrypt(partnerId, dto.text)
-        body = out.payload.body
-        ratchetKey = out.ratchetKey
-      } catch (e) {
-        // A re-sent copy, or a message for this account's newer device: nothing to show.
-        if (e instanceof DuplicateMessageError || e instanceof StaleDeviceError) return null
-      }
-    }
-    const kind = dto.imageUrl !== null ? 'image' : body !== undefined ? 'text' : 'undecryptable'
-    return this.add({
+    const isImage = dto.imageUrl !== null
+    const row: StoredMessage = {
       localId: crypto.randomUUID(),
       serverId: dto.id,
       conversationId: partnerId,
       direction: 'in',
-      kind,
-      body,
+      kind: isImage ? 'image' : 'undecryptable',
       imageUrl: dto.imageUrl ?? undefined,
       envelope: dto.text ?? undefined,
       status: 'received',
       createdAt: dto.createdAt,
-      ratchetKey,
-    })
+    }
+    if (dto.text === null) return this.add(row)
+
+    let committing = false
+    try {
+      await this.deps.sessions.decrypt(partnerId, dto.text, async (writes, d) => {
+        committing = true
+        if (d.payload) {
+          row.body = d.payload.body
+          if (!isImage) row.kind = 'text'
+        }
+        row.ratchetKey = d.ratchetKey
+        await this.commitWith(writes, row)
+      })
+    } catch (e) {
+      // Nothing was written, the ratchet included: the message must stay fetchable.
+      if (committing) throw e
+      // A re-sent copy, or a message for this account's newer device: nothing to show.
+      if (e instanceof DuplicateMessageError || e instanceof StaleDeviceError) return null
+      return this.add(row)
+    }
+    this.deps.events.emit('messageAdded', row)
+    this.deps.events.emit('conversationsChanged')
+    return row
+  }
+
+  /** Seals `row` and commits it with the session writes, in one transaction. */
+  private async commitWith(writes: PreparedWrite[], row: StoredMessage): Promise<void> {
+    const { stores } = this.deps
+    // Sealed before the transaction opens: no WebCrypto await may run inside it.
+    const message = await stores.prepare.message(row)
+    await stores.commit([...writes, message])
+  }
+
+  /** Tracks a public call so `close` can wait for it; refused once closed. */
+  private run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new ClientStoppedError())
+    const p = fn()
+    const t = p.then(ignore, ignore)
+    this.work.add(t)
+    void t.then(() => this.work.delete(t))
+    return p
   }
 
   private locked<T>(partnerId: string, fn: () => Promise<T>): Promise<T> {
     return withLock(convLock(partnerId), fn)
+  }
+
+  /** Call inside the conversation lock. */
+  private addSystem(partnerId: string, body: string, createdAt = this.nowIso()) {
+    return this.add({
+      localId: crypto.randomUUID(),
+      conversationId: partnerId,
+      direction: 'in',
+      kind: 'system',
+      body,
+      status: 'received',
+      createdAt,
+    })
   }
 
   /** Call inside the conversation lock. */

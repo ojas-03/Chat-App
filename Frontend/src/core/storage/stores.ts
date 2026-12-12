@@ -2,7 +2,7 @@ import Dexie from 'dexie'
 import type { KeyPair } from '../crypto/primitives'
 import type { X3dhHeader } from '../crypto/envelope'
 import type { RatchetState } from '../crypto/ratchet'
-import type { MessageRow, UserDatabase } from './db'
+import type { IdentityRow, MessageRow, SessionRow, UserDatabase } from './db'
 import type { Sealer } from './sealing'
 
 export type OwnKeys = {
@@ -59,6 +59,8 @@ export type KeyStore = {
   /** Deletes keys retired before `ts`; the current (never retired) key is always kept. */
   deleteSignedPrekeysRetiredBefore(ts: number): Promise<void>
   putOneTimePrekeys(list: { id: number; pair: KeyPair }[]): Promise<void>
+  /** Reads without deleting: a prekey message naming it may still turn out to be forged. */
+  getOneTimePrekey(id: number): Promise<KeyPair | undefined>
   takeOneTimePrekey(id: number): Promise<KeyPair | undefined>
 }
 
@@ -94,12 +96,35 @@ export type SyncStore = {
   set(conversationId: string, iso: string): Promise<void>
 }
 
+/**
+ * One write for `Stores.commit`, sealed ahead of time: a WebCrypto await inside an IndexedDB
+ * transaction would let the transaction auto-commit half done.
+ */
+export type PreparedWrite =
+  | { table: 'sessions'; put: SessionRow }
+  | { table: 'identities'; put: IdentityRow }
+  | { table: 'messages'; put: MessageRow }
+  | { table: 'sessions' | 'identities' | 'oneTimePrekeys'; delete: string | number }
+
+/** Seals rows for `Stores.commit`; nothing is written until then. */
+export type WritePreparer = {
+  session(record: SessionRecord): Promise<PreparedWrite>
+  deleteSession(partnerId: string): PreparedWrite
+  identity(partnerId: string, value: StoredIdentity): Promise<PreparedWrite>
+  deleteIdentity(partnerId: string): PreparedWrite
+  deleteOneTimePrekey(id: number): PreparedWrite
+  message(m: StoredMessage): Promise<PreparedWrite>
+}
+
 export type Stores = {
   keys: KeyStore
   sessions: SessionStore
   identities: IdentityStore
   messages: MessageStore
   sync: SyncStore
+  prepare: WritePreparer
+  /** Applies prepared writes in order, in one read-write transaction: all of them or none. */
+  commit(writes: readonly PreparedWrite[]): Promise<void>
 }
 
 export function createStores(db: UserDatabase, sealer: Sealer): Stores {
@@ -130,6 +155,10 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
         list.map(async ({ id, pair }) => ({ id, sealed: await sealer.seal(pair) })),
       )
       await db.oneTimePrekeys.bulkPut(rows)
+    },
+    async getOneTimePrekey(id) {
+      const row = await db.oneTimePrekeys.get(id)
+      return row && sealer.open<KeyPair>(row.sealed)
     },
     async takeOneTimePrekey(id) {
       const row = await db.transaction('rw', db.oneTimePrekeys, async () => {
@@ -259,5 +288,35 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     },
   }
 
-  return { keys, sessions, identities, messages, sync }
+  const prepare: WritePreparer = {
+    async session(record) {
+      return {
+        table: 'sessions',
+        put: { partnerId: record.partnerId, sealed: await sealer.seal(record) },
+      }
+    },
+    deleteSession: (partnerId) => ({ table: 'sessions', delete: partnerId }),
+    async identity(partnerId, value) {
+      return { table: 'identities', put: { partnerId, sealed: await sealer.seal(value) } }
+    },
+    deleteIdentity: (partnerId) => ({ table: 'identities', delete: partnerId }),
+    deleteOneTimePrekey: (id) => ({ table: 'oneTimePrekeys', delete: id }),
+    async message(m) {
+      return { table: 'messages', put: await toRow(m) }
+    },
+  }
+
+  async function commit(writes: readonly PreparedWrite[]): Promise<void> {
+    if (writes.length === 0) return
+    const tables = [...new Set(writes.map((w) => w.table))].map((t) => db.table(t))
+    await db.transaction('rw', tables, async () => {
+      for (const w of writes) {
+        const table = db.table(w.table)
+        if ('put' in w) await table.put(w.put)
+        else await table.delete(w.delete)
+      }
+    })
+  }
+
+  return { keys, sessions, identities, messages, sync, prepare, commit }
 }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { ChatClient } from '@/core/chat/chatClient'
-import { InvalidImageError } from '@/core/chat/pipeline'
+import { ClientStoppedError, InvalidImageError } from '@/core/chat/pipeline'
 import { parseEnvelope, serializeEnvelope } from '@/core/crypto/envelope'
 import { KeyManager, StaleDeviceError } from '@/core/crypto/keyManager'
 import { randomBytes } from '@/core/crypto/primitives'
@@ -399,4 +399,107 @@ test('signOutAndWipe deletes the local database; stop keeps it', async () => {
   expect(world.logouts).toEqual([alice.user.id])
   expect(await userDatabaseExists(alice.user.id)).toBe(false)
   expect(world.backend.isOnline(alice.user.id)).toBe(false)
+})
+
+describe('a received message and its ratchet state are stored together', () => {
+  test('a failing commit stores neither; a later sync stores the message', async () => {
+    const [alice, bob] = await pair()
+    const aliceId = alice.user.id
+    const commit = vi.spyOn(bob.stores, 'commit').mockRejectedValueOnce(new Error('disk full'))
+
+    await alice.pipeline.sendText(bob.user.id, 'first')
+    await world.settle()
+    expect(commit).toHaveBeenCalledOnce()
+    expect(await chat(bob, aliceId)).toEqual([])
+    expect(await bob.stores.sessions.get(aliceId)).toBeUndefined()
+
+    await alice.pipeline.sendText(bob.user.id, 'second')
+    await alice.pipeline.sendText(bob.user.id, 'third')
+    await world.settle()
+    await bob.sync()
+
+    expect((await chat(bob, aliceId)).map((m) => `${m.kind}:${m.body}`)).toEqual([
+      'text:first',
+      'text:second',
+      'text:third',
+    ])
+  })
+
+  /** Holds `client`'s next commit until the returned release is called. */
+  function holdCommit(client: ChatClient): { entered: Promise<void>; release: () => void } {
+    const real = client.stores.commit.bind(client.stores)
+    let enter!: () => void
+    let release!: () => void
+    const entered = new Promise<void>((r) => (enter = r))
+    const gate = new Promise<void>((r) => (release = r))
+    vi.spyOn(client.stores, 'commit').mockImplementationOnce(async (writes) => {
+      enter()
+      await gate
+      return real(writes)
+    })
+    return { entered, release }
+  }
+
+  test('stop during a receive waits for it, so the message is kept', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    const held = holdCommit(bob)
+    await alice.pipeline.sendText(bobId, 'in flight')
+    await held.entered
+
+    const stopped = world.stopNow(bob)
+    held.release()
+    await stopped
+    await expect(bob.pipeline.receive(lastServerMessage())).rejects.toThrow('stopped')
+
+    // On disk before the database closed, not refetched later.
+    const db = await openUserDatabase(bobId)
+    const onDisk = createStores(db, await Sealer.forDatabase(db))
+    expect((await onDisk.messages.getByServerId(lastServerMessage().id))?.body).toBe('in flight')
+    db.close()
+
+    const back = await world.start('bob')
+    await world.settle()
+    expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual(['in flight'])
+  })
+
+  test('a stop that gives up waiting closes the db without losing the message', async () => {
+    const alice = await world.start('alice')
+    const bob = await world.start('bob', { stopDrainMs: 10 })
+    await world.settle()
+    const bobId = bob.user.id
+    const held = holdCommit(bob)
+    await alice.pipeline.sendText(bobId, 'cut off')
+    await held.entered
+
+    await world.stopNow(bob)
+    held.release() // the commit now meets a closed database
+
+    const back = await world.start('bob')
+    await world.settle()
+    expect((await chat(back, alice.user.id)).map((m) => [m.kind, m.body])).toEqual([
+      ['text', 'cut off'],
+    ])
+  })
+
+  test('a failing commit of an outgoing message stores no row and no session', async () => {
+    const [alice, bob] = await pair()
+    vi.spyOn(alice.stores, 'commit').mockRejectedValueOnce(new Error('disk full'))
+    await expect(alice.pipeline.sendText(bob.user.id, 'lost?')).rejects.toThrow('disk full')
+    expect(await chat(alice, bob.user.id)).toEqual([])
+    expect(await alice.stores.sessions.get(bob.user.id)).toBeUndefined()
+    expect(world.backend.messages).toHaveLength(0)
+
+    await alice.pipeline.sendText(bob.user.id, 'again')
+    await world.settle()
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['again'])
+  })
+
+  test('calls after stop are refused', async () => {
+    const [alice, bob] = await pair()
+    await world.stopNow(alice)
+    await expect(alice.pipeline.sendText(bob.user.id, 'x')).rejects.toBeInstanceOf(
+      ClientStoppedError,
+    )
+  })
 })

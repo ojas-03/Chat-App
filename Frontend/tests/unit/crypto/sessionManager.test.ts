@@ -7,7 +7,7 @@ import {
   type Payload,
 } from '@/core/crypto/envelope'
 import { KeyManager } from '@/core/crypto/keyManager'
-import { DecryptError } from '@/core/crypto/primitives'
+import { DecryptError, randomBytes } from '@/core/crypto/primitives'
 import { DuplicateMessageError } from '@/core/crypto/ratchet'
 import { NoBundleError, SessionManager, StaleDeviceError } from '@/core/crypto/sessionManager'
 import { InvalidSignatureError } from '@/core/crypto/x3dh'
@@ -138,12 +138,14 @@ describe('establishing sessions', () => {
       await alice.sm.encrypt(bob.id, text('2')),
       await alice.sm.encrypt(bob.id, text('3')),
     ]
-    const take = vi.spyOn(bob.stores.keys, 'takeOneTimePrekey')
+    const opk = parseEnvelope(envs[0]!).x3dh!.opk!
+    const get = vi.spyOn(bob.stores.keys, 'getOneTimePrekey')
     // Out of order, so the session is created from a later message.
     for (const i of [1, 0, 2]) {
       expect((await bob.sm.decrypt(alice.id, envs[i]!)).payload).toEqual(text(String(i + 1)))
     }
-    expect(take).toHaveBeenCalledTimes(1)
+    expect(get).toHaveBeenCalledTimes(1)
+    expect(await bob.stores.keys.getOneTimePrekey(opk)).toBeUndefined()
     expect(bob.events.prekeyUsed).toBe(1)
     const record = await bob.stores.sessions.get(alice.id)
     expect(record?.previous).toEqual([])
@@ -172,9 +174,9 @@ describe('establishing sessions', () => {
 
     const env = await alice.sm.encrypt(bob.id, text('no opk'))
     expect(parseEnvelope(env).x3dh?.opk).toBeUndefined()
-    const take = vi.spyOn(bob.stores.keys, 'takeOneTimePrekey')
+    const get = vi.spyOn(bob.stores.keys, 'getOneTimePrekey')
     expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('no opk'))
-    expect(take).not.toHaveBeenCalled()
+    expect(get).not.toHaveBeenCalled()
     await send(bob, alice, 'reply')
   })
 
@@ -280,7 +282,7 @@ describe('identity changes', () => {
     const bob = await party('bob')
 
     const env = await bob.sm.encrypt('alice', text('for the new device'))
-    const take = vi.spyOn(oldAlice.stores.keys, 'takeOneTimePrekey')
+    const take = vi.spyOn(oldAlice.stores.keys, 'getOneTimePrekey')
     const getSpk = vi.spyOn(oldAlice.stores.keys, 'getSignedPrekey')
     await expect(oldAlice.sm.decrypt(bob.id, env)).rejects.toBeInstanceOf(StaleDeviceError)
     expect(oldAlice.events.staleDevice).toBe(1)
@@ -401,5 +403,80 @@ describe('decrypting', () => {
     const reply = await bob.sm.encrypt(alice.id, text('still here'))
     expect(parseEnvelope(reply).t).toBe('msg')
     expect((await alice.sm.decrypt(bob.id, reply)).payload).toEqual(text('still here'))
+  })
+})
+
+describe('committing', () => {
+  const failingCommit = (message: string) => async () => {
+    throw new Error(message)
+  }
+
+  test('a failed commit leaves session, identity and one-time prekey as they were', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    const env = await alice.sm.encrypt(bob.id, text('first'))
+    const opk = parseEnvelope(env).x3dh!.opk!
+
+    await expect(bob.sm.decrypt(alice.id, env, failingCommit('disk full'))).rejects.toThrow(
+      'disk full',
+    )
+    expect(await bob.stores.sessions.get(alice.id)).toBeUndefined()
+    expect(await bob.stores.identities.get(alice.id)).toBeUndefined()
+    expect(await bob.stores.keys.getOneTimePrekey(opk)).toBeDefined()
+    expect(bob.events.prekeyUsed).toBe(0)
+
+    // The same envelope decrypts once a commit succeeds.
+    expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('first'))
+    expect(bob.events.prekeyUsed).toBe(1)
+    expect(await bob.stores.keys.getOneTimePrekey(opk)).toBeUndefined()
+
+    // In an established session a failed commit does not advance the ratchet either.
+    await send(bob, alice, 'reply')
+    const msg = await alice.sm.encrypt(bob.id, text('second'))
+    const before = await bob.stores.sessions.get(alice.id)
+    await expect(bob.sm.decrypt(alice.id, msg, failingCommit('closed'))).rejects.toThrow('closed')
+    expect(await bob.stores.sessions.get(alice.id)).toEqual(before)
+    expect((await bob.sm.decrypt(alice.id, msg)).payload).toEqual(text('second'))
+  })
+
+  test('a failed encrypt commit stores no session and emits nothing', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    await alice.stores.identities.put(bob.id, { identityKey: 'an older key', verified: true })
+    await expect(alice.sm.encrypt(bob.id, text('x'), failingCommit('closed'))).rejects.toThrow(
+      'closed',
+    )
+    expect(await alice.stores.sessions.get(bob.id)).toBeUndefined()
+    expect((await alice.stores.identities.get(bob.id))?.identityKey).toBe('an older key')
+    expect(alice.events.identityChanged).toEqual([])
+  })
+
+  test('a forged prekey message naming the next one-time prekey does not burn it', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    const mallory = await party('mallory')
+    const carol = await party('carol')
+    const bundle = server.bundles.get(bob.id)!
+    const nextOpk = bundle.oneTimePrekeys[0]!.keyId
+
+    // Mallory needs nothing from the server: a random ephemeral key and the id she expects next.
+    const template = await mallory.sm.encrypt(carol.id, text('let me in'))
+    const forged = edit(template, (e) => {
+      e.x3dh = {
+        ...e.x3dh!,
+        rik: bob.identity,
+        spk: bundle.signedPrekeyId,
+        opk: nextOpk,
+        ek: b64u.encode(randomBytes(32)),
+      }
+    })
+    await expect(bob.sm.decrypt(mallory.id, forged)).rejects.toBeInstanceOf(DecryptError)
+    expect(await bob.stores.keys.getOneTimePrekey(nextOpk)).toBeDefined()
+
+    // Alice is handed that one-time prekey next, and her session works.
+    const env = await alice.sm.encrypt(bob.id, text('hello bob'))
+    expect(parseEnvelope(env).x3dh!.opk).toBe(nextOpk)
+    expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('hello bob'))
+    await send(bob, alice, 'hi alice')
   })
 })

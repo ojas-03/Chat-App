@@ -32,6 +32,8 @@ export type ChatClientOptions = {
   now?: () => number
   /** Waits between failed hub start attempts; the last one repeats. */
   retryDelaysMs?: readonly number[]
+  /** How long `stop` waits for work in progress before closing the database. */
+  stopDrainMs?: number
 }
 
 /** As the hub's own reconnect policy: 0, 2 s, 5 s, 10 s, then 30 s forever. */
@@ -41,6 +43,7 @@ const PRESENCE_CHUNK = 200
 const UNKNOWN_NAME = 'Your contact'
 /** How long a "not replaced" answer from the server is reused for a burst of messages. */
 const STALE_CHECK_TTL_MS = 10_000
+const STOP_DRAIN_MS = 3_000
 
 const ignore = () => {}
 /** Key maintenance may fail offline, but a confirmed replacement must surface. */
@@ -65,6 +68,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   private readonly names = new Map<string, string>()
   private state: ConnectionState = 'disconnected'
   private stopped = false
+  private stopping: Promise<void> | null = null
   private cancelWait: (() => void) | null = null
   private syncing: Promise<void> | null = null
   private syncAgain = false
@@ -174,13 +178,28 @@ export class ChatClient extends Emitter<ChatEvents> {
     while (this.tasks.size > 0) await Promise.all(this.tasks)
   }
 
-  /** Disconnects and closes the database, keeping it on disk. */
-  async stop(): Promise<void> {
-    if (this.stopped) return
+  /**
+   * Refuses new work, lets work in progress finish (for a few seconds at most), disconnects and
+   * closes the database, keeping it on disk.
+   */
+  stop(): Promise<void> {
+    this.stopping ??= this.shutdown()
+    return this.stopping
+  }
+
+  private async shutdown(): Promise<void> {
     this.stopped = true
     for (const off of this.subscriptions.splice(0)) off()
     this.cancelWait?.()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<void>((r) => {
+      timer = setTimeout(r, this.opts.stopDrainMs ?? STOP_DRAIN_MS)
+    })
+    // A receive or send in progress commits (or fails without writing) before the db closes.
+    await Promise.race([this.pipeline.close(), deadline])
     await this.hub.stop().catch(ignore)
+    await Promise.race([this.idle(), deadline])
+    clearTimeout(timer)
     this.db.close()
   }
 

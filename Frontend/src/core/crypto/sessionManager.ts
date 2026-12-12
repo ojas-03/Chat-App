@@ -1,7 +1,13 @@
 import { b64u, bytesEqual } from '../encoding'
 import { Emitter } from '../events'
 import { withLock } from '../locks'
-import type { SessionRecord, SessionState, Stores } from '../storage/stores'
+import type {
+  PreparedWrite,
+  SessionRecord,
+  SessionState,
+  StoredIdentity,
+  Stores,
+} from '../storage/stores'
 import {
   decodePayload,
   encodePayload,
@@ -37,12 +43,38 @@ const MAX_PREVIOUS = 5
 
 type Events = { identityChanged: [partnerId: string]; staleDevice: []; prekeyUsed: [] }
 
+/** What an encrypt or decrypt changes. Nothing is written until it is committed. */
+export type SessionChange = {
+  partnerId: string
+  /** The partner's session record to save. */
+  session: SessionRecord
+  /** A first-seen or replaced identity to store. */
+  identity?: StoredIdentity
+  /** `identity` replaces a different one: "security code changed". */
+  identityChanged: boolean
+  /** The one-time prekey a new inbound session used; deleted with the commit. */
+  usedOneTimePrekey?: number
+  /** A prekey message created a new inbound session (prekeys may need topping up). */
+  prekeyUsed: boolean
+}
+
+/** `payload` is null when the message decrypted but this version cannot read its payload. */
+export type Decrypted = SessionChange & { payload: Payload | null; ratchetKey: string }
+export type Encrypted = SessionChange & { envelope: string }
+
+/**
+ * Persists a change: `writes` (already sealed) plus the caller's own rows, in one transaction.
+ * It runs under the partner's session lock; events are emitted only after it resolves.
+ */
+export type Commit<R> = (writes: PreparedWrite[], result: R) => Promise<void>
+
 const sessionLock = (partnerId: string) => 'session:' + partnerId
 
 /**
  * One active Double Ratchet session per partner plus up to 5 previous ones for in-flight
- * messages. Every read-modify-write of a partner's record runs under that partner's lock, and a
- * record or identity is written only after the message it depends on has decrypted.
+ * messages. Each encrypt or decrypt reads, computes and commits under that partner's lock; the
+ * computation itself writes nothing, so a message that is never stored never advances the
+ * ratchet, and a forged prekey message never touches a one-time prekey.
  */
 export class SessionManager extends Emitter<Events> {
   constructor(
@@ -55,51 +87,98 @@ export class SessionManager extends Emitter<Events> {
     super()
   }
 
-  encrypt(partnerId: string, payload: Payload): Promise<string> {
+  /** Encrypts for `partnerId`; `commit` stores the session (and e.g. the outgoing row). */
+  encrypt(
+    partnerId: string,
+    payload: Payload,
+    commit: Commit<Encrypted> = (w) => this.stores.commit(w),
+  ): Promise<string> {
     return withLock(sessionLock(partnerId), async () => {
-      const existing = await this.stores.sessions.get(partnerId)
-      const record = existing ?? (await this.startSession(partnerId))
-      const out = await ratchetEncrypt(record.active, encodePayload(payload))
-      const h = { dh: b64u.encode(out.header.dh), pn: out.header.pn, n: out.header.n }
-      const c = b64u.encode(out.ciphertext)
-      const envelope: Envelope = record.pendingPrekey
-        ? { v: 1, t: 'prekey', x3dh: record.pendingPrekey, h, c }
-        : { v: 1, t: 'msg', h, c }
-
-      const changed = !existing && (await this.trust(partnerId, record.partnerIdentityKey))
-      await this.stores.sessions.put({
-        ...record,
-        active: { ...out.state, initEk: record.active.initEk },
-      })
-      if (changed) this.emit('identityChanged', partnerId)
-      return serializeEnvelope(envelope)
+      const result = await this.seal(partnerId, payload)
+      await commit(await this.writes(result), result)
+      this.emitAfterCommit(result)
+      return result.envelope
     })
   }
 
+  /** Decrypts an envelope from `partnerId`; `commit` stores the session (and the message row). */
   decrypt(
     partnerId: string,
     envelopeText: string,
-  ): Promise<{ payload: Payload; ratchetKey: string }> {
+    commit: Commit<Decrypted> = (w) => this.stores.commit(w),
+  ): Promise<Decrypted> {
     return withLock(sessionLock(partnerId), async () => {
-      const env = parseEnvelope(envelopeText)
-      const header: Header = { dh: b64u.decode(env.h.dh), pn: env.h.pn, n: env.h.n }
-      const ciphertext = b64u.decode(env.c)
-      const now = this.now()
-      const plaintext = env.x3dh
-        ? await this.decryptPrekey(partnerId, env.x3dh, header, ciphertext, now)
-        : await this.decryptMsg(partnerId, header, ciphertext, now)
-      // The ratchet has advanced: a payload this version cannot read is still consumed.
-      return { payload: decodePayload(plaintext), ratchetKey: `${env.h.dh}:${env.h.n}` }
+      const result = await this.open(partnerId, envelopeText)
+      await commit(await this.writes(result), result)
+      this.emitAfterCommit(result)
+      return result
     })
   }
 
   /** Drops the session and the recorded identity, so the next bundle is trusted as first use. */
   async resetSession(partnerId: string): Promise<void> {
-    await withLock(sessionLock(partnerId), async () => {
-      await this.stores.sessions.delete(partnerId)
-      await this.stores.identities.delete(partnerId)
-    })
+    await withLock(sessionLock(partnerId), () =>
+      this.stores.commit([
+        this.stores.prepare.deleteSession(partnerId),
+        this.stores.prepare.deleteIdentity(partnerId),
+      ]),
+    )
     this.emit('identityChanged', partnerId)
+  }
+
+  /** Side-effect free (apart from fetching a bundle): the envelope and the session to save. */
+  private async seal(partnerId: string, payload: Payload): Promise<Encrypted> {
+    const existing = await this.stores.sessions.get(partnerId)
+    const record = existing ?? (await this.startSession(partnerId))
+    const out = await ratchetEncrypt(record.active, encodePayload(payload))
+    const h = { dh: b64u.encode(out.header.dh), pn: out.header.pn, n: out.header.n }
+    const c = b64u.encode(out.ciphertext)
+    const envelope: Envelope = record.pendingPrekey
+      ? { v: 1, t: 'prekey', x3dh: record.pendingPrekey, h, c }
+      : { v: 1, t: 'msg', h, c }
+    const trust = existing ? { identityChanged: false } : await this.trust(partnerId, record)
+    return {
+      partnerId,
+      session: { ...record, active: { ...out.state, initEk: record.active.initEk } },
+      ...trust,
+      prekeyUsed: false,
+      envelope: serializeEnvelope(envelope),
+    }
+  }
+
+  /** Side-effect free: the payload and everything a successful decrypt must store. */
+  private async open(partnerId: string, envelopeText: string): Promise<Decrypted> {
+    const env = parseEnvelope(envelopeText)
+    const header: Header = { dh: b64u.decode(env.h.dh), pn: env.h.pn, n: env.h.n }
+    const ciphertext = b64u.decode(env.c)
+    const now = this.now()
+    const opened = env.x3dh
+      ? await this.openPrekey(partnerId, env.x3dh, header, ciphertext, now)
+      : await this.openMsg(partnerId, header, ciphertext, now)
+    const { plaintext, ...change } = opened
+    let payload: Payload | null = null
+    try {
+      payload = decodePayload(plaintext)
+    } catch {
+      // Still committed: the ratchet position is consumed even if this version cannot read it.
+    }
+    return { ...change, payload, ratchetKey: `${env.h.dh}:${env.h.n}` }
+  }
+
+  /** Seals the rows a change writes; the caller adds its own and commits them together. */
+  private async writes(change: SessionChange): Promise<PreparedWrite[]> {
+    const { prepare } = this.stores
+    const out = [await prepare.session(change.session)]
+    if (change.identity) out.push(await prepare.identity(change.partnerId, change.identity))
+    if (change.usedOneTimePrekey !== undefined) {
+      out.push(prepare.deleteOneTimePrekey(change.usedOneTimePrekey))
+    }
+    return out
+  }
+
+  private emitAfterCommit(change: SessionChange): void {
+    if (change.identityChanged) this.emit('identityChanged', change.partnerId)
+    if (change.prekeyUsed) this.emit('prekeyUsed')
   }
 
   /** Builds (without saving) an initiator session from a freshly fetched, verified bundle. */
@@ -139,25 +218,25 @@ export class SessionManager extends Emitter<Events> {
     }
   }
 
-  private async decryptMsg(
+  private async openMsg(
     partnerId: string,
     header: Header,
     ciphertext: Uint8Array,
     now: number,
-  ): Promise<Uint8Array> {
+  ): Promise<Opened> {
     const record = await this.stores.sessions.get(partnerId)
     if (!record) throw new DecryptError()
     const all = [record.active, ...record.previous]
-    return this.decryptExisting(record, all.keys(), header, ciphertext, now)
+    return this.openExisting(record, all.keys(), header, ciphertext, now)
   }
 
-  private async decryptPrekey(
+  private async openPrekey(
     partnerId: string,
     x: X3dhHeader,
     header: Header,
     ciphertext: Uint8Array,
     now: number,
-  ): Promise<Uint8Array> {
+  ): Promise<Opened> {
     const own = await this.keyManager.identity()
     if (!bytesEqual(b64u.decode(x.rik), own.publicKey)) {
       this.emit('staleDevice')
@@ -168,14 +247,15 @@ export class SessionManager extends Emitter<Events> {
     if (record) {
       const all = [record.active, ...record.previous]
       const i = all.findIndex((s) => bytesEqual(b64u.decode(s.initEk), ek))
-      if (i >= 0) return this.decryptExisting(record, [i], header, ciphertext, now)
+      if (i >= 0) return this.openExisting(record, [i], header, ciphertext, now)
     }
 
     const spk = await this.stores.keys.getSignedPrekey(x.spk)
     if (!spk) throw new DecryptError()
     let opk: KeyPair | undefined
     if (x.opk !== undefined) {
-      opk = await this.stores.keys.takeOneTimePrekey(x.opk)
+      // Read only: it is deleted with the commit, once the message has proved genuine.
+      opk = await this.stores.keys.getOneTimePrekey(x.opk)
       if (!opk) throw new DecryptError()
     }
     const ik = b64u.decode(x.ik)
@@ -189,30 +269,34 @@ export class SessionManager extends Emitter<Events> {
       })
 
     const identityKey = b64u.encode(ik)
-    const changed = await this.trust(partnerId, identityKey)
-    await this.stores.sessions.put({
+    const session: SessionRecord = {
       partnerId,
       active: { ...purgeSkipped(opened.state, now), initEk: b64u.encode(ek) },
       previous: record ? [record.active, ...record.previous].slice(0, MAX_PREVIOUS) : [],
       partnerIdentityKey: identityKey,
       pendingPrekey: null,
-    })
-    if (changed) this.emit('identityChanged', partnerId)
-    this.emit('prekeyUsed')
-    return opened.plaintext
+    }
+    return {
+      partnerId,
+      session,
+      ...(await this.trust(partnerId, session)),
+      usedOneTimePrekey: x.opk,
+      prekeyUsed: true,
+      plaintext: opened.plaintext,
+    }
   }
 
   /**
-   * Tries the sessions at `indexes` (0 = active, then previous) and saves only the one that
-   * opens the message, in place. Decrypting in the active session ends the prekey phase.
+   * Tries the sessions at `indexes` (0 = active, then previous); the one that opens the message
+   * is updated in place. Decrypting in the active session ends the prekey phase.
    */
-  private async decryptExisting(
+  private async openExisting(
     record: SessionRecord,
     indexes: Iterable<number>,
     header: Header,
     ciphertext: Uint8Array,
     now: number,
-  ): Promise<Uint8Array> {
+  ): Promise<Opened> {
     const all = [record.active, ...record.previous]
     let duplicate = false
     for (const i of indexes) {
@@ -225,21 +309,30 @@ export class SessionManager extends Emitter<Events> {
         continue
       }
       const saved: SessionState = { ...purgeSkipped(opened.state, now), initEk: session.initEk }
-      await this.stores.sessions.put(
-        i === 0
-          ? { ...record, active: saved, pendingPrekey: null }
-          : { ...record, previous: record.previous.map((p, j) => (j === i - 1 ? saved : p)) },
-      )
-      return opened.plaintext
+      return {
+        partnerId: record.partnerId,
+        session:
+          i === 0
+            ? { ...record, active: saved, pendingPrekey: null }
+            : { ...record, previous: record.previous.map((p, j) => (j === i - 1 ? saved : p)) },
+        identityChanged: false,
+        prekeyUsed: false,
+        plaintext: opened.plaintext,
+      }
     }
     throw duplicate ? new DuplicateMessageError() : new DecryptError()
   }
 
-  /** TOFU: records a first-seen identity; a different one replaces it unverified. True if replaced. */
-  private async trust(partnerId: string, identityKey: string): Promise<boolean> {
+  /** TOFU: a first-seen identity is recorded; a different one replaces it, unverified. */
+  private async trust(
+    partnerId: string,
+    session: SessionRecord,
+  ): Promise<Pick<SessionChange, 'identity' | 'identityChanged'>> {
+    const identityKey = session.partnerIdentityKey
     const stored = await this.stores.identities.get(partnerId)
-    if (stored?.identityKey === identityKey) return false
-    await this.stores.identities.put(partnerId, { identityKey, verified: false })
-    return stored !== undefined
+    if (stored?.identityKey === identityKey) return { identityChanged: false }
+    return { identity: { identityKey, verified: false }, identityChanged: stored !== undefined }
   }
 }
+
+type Opened = SessionChange & { plaintext: Uint8Array }

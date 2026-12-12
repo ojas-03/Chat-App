@@ -228,6 +228,57 @@ describe('keys', () => {
     expect(await stores.keys.takeOneTimePrekey(7)).toEqual(pair)
     expect(await stores.keys.takeOneTimePrekey(7)).toBeUndefined()
   })
+
+  test('getOneTimePrekey reads without deleting', async () => {
+    const pair = generateX25519KeyPair()
+    await stores.keys.putOneTimePrekeys([{ id: 8, pair }])
+    expect(await stores.keys.getOneTimePrekey(8)).toEqual(pair)
+    expect(await stores.keys.getOneTimePrekey(8)).toEqual(pair)
+    expect(await stores.keys.getOneTimePrekey(9)).toBeUndefined()
+  })
+})
+
+describe('prepared writes', () => {
+  const rec = {
+    partnerId: 'p1',
+    active: { rk: 'ROOTSECRET', initEk: 'e' },
+    previous: [],
+    partnerIdentityKey: 'ik',
+    pendingPrekey: null,
+  } as unknown as SessionRecord
+
+  test('commit applies session, identity, prekey deletion and message together or not at all', async () => {
+    await stores.keys.putOneTimePrekeys([{ id: 7, pair: generateX25519KeyPair() }])
+    const writes = [
+      await stores.prepare.session(rec),
+      await stores.prepare.identity('p1', { identityKey: 'ik', verified: false }),
+      stores.prepare.deleteOneTimePrekey(7),
+      await stores.prepare.message(msg()),
+    ]
+    // A row without a key fails inside the transaction, after the others were written.
+    const broken = await stores.prepare.message(msg({ localId: undefined as unknown as string }))
+    await expect(stores.commit([...writes, broken])).rejects.toBeInstanceOf(Error)
+    expect(await stores.sessions.get('p1')).toBeUndefined()
+    expect(await stores.identities.get('p1')).toBeUndefined()
+    expect(await stores.keys.getOneTimePrekey(7)).toBeDefined()
+    expect(await stores.messages.get('l1')).toBeUndefined()
+
+    await stores.commit(writes)
+    expect(await stores.sessions.get('p1')).toEqual(rec)
+    expect(await stores.identities.get('p1')).toEqual({ identityKey: 'ik', verified: false })
+    expect(await stores.keys.getOneTimePrekey(7)).toBeUndefined()
+    expect(await stores.messages.get('l1')).toEqual(msg())
+    expect(JSON.stringify(await db.table('sessions').toArray())).not.toContain('ROOTSECRET')
+  })
+
+  test('commit deletes sessions and identities', async () => {
+    await stores.sessions.put(rec)
+    await stores.identities.put('p1', { identityKey: 'ik', verified: true })
+    await stores.commit([stores.prepare.deleteSession('p1'), stores.prepare.deleteIdentity('p1')])
+    expect(await stores.sessions.get('p1')).toBeUndefined()
+    expect(await stores.identities.get('p1')).toBeUndefined()
+    await stores.commit([])
+  })
 })
 
 describe('sessions, identities, sync', () => {
