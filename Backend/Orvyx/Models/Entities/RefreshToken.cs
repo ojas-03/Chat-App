@@ -13,6 +13,9 @@ public class RefreshToken : IHasCreatedAt
     public Guid FamilyId { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime ExpiresAt { get; set; }
+
+    /// <summary>"Keep me signed in": a persistent cookie, and the long lifetime. Copied on rotation.</summary>
+    public bool Persistent { get; set; } = true;
     public DateTime? RevokedAt { get; set; }
     public Guid? ReplacedByTokenId { get; set; }
 

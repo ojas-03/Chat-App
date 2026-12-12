@@ -7,7 +7,8 @@ public sealed record AuthResult(
     string AccessToken,
     DateTime AccessTokenExpiresAt,
     string RefreshToken,
-    DateTime RefreshTokenExpiresAt)
+    DateTime RefreshTokenExpiresAt,
+    bool Persistent)
 {
     public AuthResponse ToResponse() => new(User, AccessToken, AccessTokenExpiresAt);
 }

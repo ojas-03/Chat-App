@@ -42,10 +42,11 @@ public sealed class JwtTokenService(IOptions<JwtOptions> options, TimeProvider t
         return new IssuedAccessToken(token, expiresAt);
     }
 
-    public IssuedRefreshToken CreateRefreshToken()
+    public IssuedRefreshToken CreateRefreshToken(bool persistent)
     {
         var token = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(64));
-        var expiresAt = timeProvider.GetUtcNow().UtcDateTime.Add(_options.RefreshTokenLifetime);
+        var lifetime = persistent ? _options.RefreshTokenLifetime : _options.SessionRefreshTokenLifetime;
+        var expiresAt = timeProvider.GetUtcNow().UtcDateTime.Add(lifetime);
         return new IssuedRefreshToken(token, HashRefreshToken(token), expiresAt);
     }
 

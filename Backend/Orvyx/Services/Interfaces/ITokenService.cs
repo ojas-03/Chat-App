@@ -9,6 +9,7 @@ public sealed record IssuedRefreshToken(string Token, string Hash, DateTime Expi
 public interface ITokenService
 {
     IssuedAccessToken CreateAccessToken(User user);
-    IssuedRefreshToken CreateRefreshToken();
+    /// <summary>A new refresh token; <paramref name="persistent"/> picks the long or the session lifetime.</summary>
+    IssuedRefreshToken CreateRefreshToken(bool persistent);
     string HashRefreshToken(string token);
 }

@@ -11,11 +11,16 @@ public static class AuthCookies
     /// <summary>The refresh cookie is only sent to auth endpoints, never to the rest of the API.</summary>
     public const string RefreshTokenPath = "/api/auth";
 
+    /// <summary>
+    /// Without "Keep me signed in" both cookies are browser-session cookies (no Expires), so closing
+    /// the browser ends the session; the server still caps the refresh token's lifetime.
+    /// </summary>
     public static void Write(HttpResponse response, AuthResult result, SameSiteMode sameSite)
     {
-        response.Cookies.Append(AccessToken, result.AccessToken, Options("/", sameSite, result.AccessTokenExpiresAt));
+        response.Cookies.Append(AccessToken, result.AccessToken,
+            Options("/", sameSite, result.Persistent ? result.AccessTokenExpiresAt : null));
         response.Cookies.Append(RefreshToken, result.RefreshToken,
-            Options(RefreshTokenPath, sameSite, result.RefreshTokenExpiresAt));
+            Options(RefreshTokenPath, sameSite, result.Persistent ? result.RefreshTokenExpiresAt : null));
     }
 
     public static void Clear(HttpResponse response, SameSiteMode sameSite)

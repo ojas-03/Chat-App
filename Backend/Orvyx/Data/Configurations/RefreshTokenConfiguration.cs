@@ -9,6 +9,7 @@ public sealed class RefreshTokenConfiguration : IEntityTypeConfiguration<Refresh
     public void Configure(EntityTypeBuilder<RefreshToken> builder)
     {
         builder.Property(t => t.TokenHash).HasMaxLength(64).IsFixedLength();
+        builder.Property(t => t.Persistent).HasDefaultValue(true);
 
         builder.HasOne(t => t.User)
             .WithMany()
