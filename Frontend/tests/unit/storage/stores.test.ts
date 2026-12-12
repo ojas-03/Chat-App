@@ -171,6 +171,7 @@ describe('keys', () => {
       nextPrekeyId: 5,
       signedPrekeyId: 1,
       signedPrekeyCreatedAt: 2,
+      bundleUploaded: true,
     }
     await stores.keys.saveOwnKeys(own)
     expect(await stores.keys.getOwnKeys()).toEqual(own)
@@ -215,6 +216,8 @@ describe('sessions, identities, sync', () => {
     await stores.identities.put('p1', { identityKey: 'KEY', verified: true })
     expect(await stores.identities.get('p1')).toEqual({ identityKey: 'KEY', verified: true })
     expect(await stores.identities.get('p2')).toBeUndefined()
+    await stores.identities.delete('p1')
+    expect(await stores.identities.get('p1')).toBeUndefined()
     await stores.sync.set('c1', '2026-01-01T00:00:00.000Z')
     expect(await stores.sync.get('c1')).toBe('2026-01-01T00:00:00.000Z')
     expect(await stores.sync.get('c2')).toBeUndefined()

@@ -11,6 +11,8 @@ export type OwnKeys = {
   nextPrekeyId: number
   signedPrekeyId: number
   signedPrekeyCreatedAt: number
+  /** False until the server has accepted the current bundle; the upload is retried while false. */
+  bundleUploaded: boolean
 }
 
 export type SessionState = RatchetState & { initEk: string }
@@ -62,6 +64,7 @@ export type SessionStore = {
 export type IdentityStore = {
   get(partnerId: string): Promise<StoredIdentity | undefined>
   put(partnerId: string, value: StoredIdentity): Promise<void>
+  delete(partnerId: string): Promise<void>
 }
 
 export type MessageStore = {
@@ -144,6 +147,9 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     },
     async put(partnerId, value) {
       await db.identities.put({ partnerId, sealed: await sealer.seal(value) })
+    },
+    async delete(partnerId) {
+      await db.identities.delete(partnerId)
     },
   }
 
