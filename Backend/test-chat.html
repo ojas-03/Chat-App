@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChatApp V1 - Real-Time Test Client</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Microsoft SignalR Client CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.7/signalr.min.js"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen flex flex-col font-sans">
+
+  <!-- Header -->
+  <header class="bg-slate-800 border-b border-slate-700 px-6 py-4 flex items-center justify-between shadow-md">
+    <div class="flex items-center space-x-3">
+      <div class="w-10 h-10 rounded-full bg-indigo-600 flex items-center justify-center font-bold text-lg text-white">
+        💬
+      </div>
+      <div>
+        <h1 class="text-xl font-bold tracking-tight text-white">ChatApp V1 Tester</h1>
+        <p class="text-xs text-slate-400">Real-time Presence & E2EE Message Relay</p>
+      </div>
+    </div>
+    <div class="flex items-center space-x-4">
+      <div class="flex items-center space-x-2 text-xs">
+        <span class="text-slate-400">API URL:</span>
+        <input id="apiUrl" type="text" value="http://localhost:5248" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-slate-200 focus:outline-none focus:border-indigo-500 w-48 text-xs">
+      </div>
+      <div id="hubStatusBadge" class="flex items-center space-x-2 bg-slate-900 px-3 py-1 rounded-full border border-slate-700 text-xs">
+        <span id="hubStatusDot" class="w-2.5 h-2.5 rounded-full bg-slate-500"></span>
+        <span id="hubStatusText" class="text-slate-400">Disconnected</span>
+      </div>
+      <div id="userBadge" class="hidden flex items-center space-x-3 bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-600">
+        <div class="w-6 h-6 rounded-full bg-emerald-600 flex items-center justify-center text-xs font-bold" id="userInitial">?</div>
+        <span id="userName" class="text-xs font-semibold text-white"></span>
+        <button onclick="logout()" class="text-xs text-rose-400 hover:text-rose-300 ml-2 font-medium">Logout</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Container -->
+  <main class="flex-1 flex overflow-hidden p-6 gap-6 max-w-7xl w-full mx-auto">
+
+    <!-- Auth View (Shown when logged out) -->
+    <div id="authView" class="m-auto w-full max-w-md bg-slate-800 p-8 rounded-2xl border border-slate-700 shadow-xl">
+      <h2 class="text-2xl font-bold mb-2 text-white text-center">Sign In / Register</h2>
+      <p class="text-xs text-slate-400 text-center mb-6">Open this page in 2 tabs to simulate 2 users chatting live</p>
+
+      <!-- Quick Preset Buttons -->
+      <div class="flex gap-2 mb-6">
+        <button onclick="fillPreset('alice')" class="flex-1 bg-slate-700 hover:bg-slate-600 border border-slate-600 text-xs py-2 px-3 rounded-lg font-medium transition text-indigo-300">
+          👤 Fill as Alice
+        </button>
+        <button onclick="fillPreset('bob')" class="flex-1 bg-slate-700 hover:bg-slate-600 border border-slate-600 text-xs py-2 px-3 rounded-lg font-medium transition text-indigo-300">
+          👤 Fill as Bob
+        </button>
+      </div>
+
+      <div class="space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Full Name (for Register)</label>
+          <input id="authName" type="text" placeholder="Alice Smith" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Email</label>
+          <input id="authEmail" type="email" placeholder="alice@example.com" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500">
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-300 mb-1">Password</label>
+          <input id="authPassword" type="password" value="Password123!" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-100 focus:outline-none focus:border-indigo-500">
+        </div>
+        <div class="flex gap-3 pt-2">
+          <button onclick="login()" class="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white py-2 rounded-lg text-sm font-semibold transition shadow-md">
+            Log In
+          </button>
+          <button onclick="register()" class="flex-1 bg-slate-700 hover:bg-slate-600 border border-slate-600 text-white py-2 rounded-lg text-sm font-semibold transition">
+            Register
+          </button>
+        </div>
+        <div id="authAlert" class="hidden text-xs p-3 rounded-lg"></div>
+      </div>
+    </div>
+
+    <!-- Chat View (Shown when logged in) -->
+    <div id="chatView" class="hidden flex-1 flex gap-6 h-[calc(100vh-8.5rem)]">
+
+      <!-- Left Sidebar: Contacts -->
+      <aside class="w-80 bg-slate-800 rounded-2xl border border-slate-700 flex flex-col shadow-lg overflow-hidden">
+        <div class="p-4 border-b border-slate-700 flex items-center justify-between">
+          <h2 class="text-sm font-bold tracking-wide uppercase text-slate-400">Contacts</h2>
+          <button onclick="loadUsers()" title="Refresh Contacts" class="text-slate-400 hover:text-white text-xs bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded transition">
+            🔄 Refresh
+          </button>
+        </div>
+
+        <div id="usersList" class="flex-1 overflow-y-auto divide-y divide-slate-700/50">
+          <div class="p-6 text-center text-xs text-slate-500">Loading contacts...</div>
+        </div>
+
+        <!-- E2EE Prekey Actions Toolbox -->
+        <div class="p-3 border-t border-slate-700 bg-slate-800/80 text-xs space-y-2">
+          <p class="font-semibold text-slate-300">🔐 E2EE Toolbox (X3DH)</p>
+          <div class="flex gap-2">
+            <button onclick="uploadPrekeyBundle()" class="flex-1 bg-slate-700 hover:bg-slate-600 text-indigo-300 border border-slate-600 py-1.5 px-2 rounded font-medium transition text-[11px]">
+              📤 Upload Prekeys
+            </button>
+            <button onclick="checkPrekeyCount()" class="flex-1 bg-slate-700 hover:bg-slate-600 text-slate-300 border border-slate-600 py-1.5 px-2 rounded font-medium transition text-[11px]">
+              🔢 Count Prekeys
+            </button>
+          </div>
+          <button onclick="fetchActiveTargetPrekey()" class="w-full bg-slate-700 hover:bg-slate-600 text-emerald-300 border border-slate-600 py-1.5 px-2 rounded font-medium transition text-[11px]">
+            📥 Fetch Selected Contact's Bundle
+          </button>
+        </div>
+      </aside>
+
+      <!-- Right Main: Active Chat Window -->
+      <section class="flex-1 bg-slate-800 rounded-2xl border border-slate-700 flex flex-col shadow-lg overflow-hidden">
+
+        <!-- Chat Header -->
+        <div id="chatHeader" class="p-4 border-b border-slate-700 flex items-center justify-between bg-slate-800/90">
+          <div class="flex items-center space-x-3">
+            <div id="activeUserAvatar" class="w-10 h-10 rounded-full bg-slate-700 flex items-center justify-center font-bold text-sm text-slate-300">
+              ?
+            </div>
+            <div>
+              <h3 id="activeUserName" class="text-sm font-bold text-white">Select a contact</h3>
+              <div class="flex items-center space-x-1.5">
+                <span id="activeUserOnlineDot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+                <span id="activeUserOnlineText" class="text-xs text-slate-400">Offline</span>
+              </div>
+            </div>
+          </div>
+          <div id="activeUserE2EStatus" class="hidden text-xs bg-emerald-950 text-emerald-400 border border-emerald-800 px-2.5 py-1 rounded-full font-medium flex items-center gap-1.5">
+            🔒 <span>End-to-End Encrypted</span>
+          </div>
+        </div>
+
+        <!-- Messages Scroller -->
+        <div id="messagesContainer" class="flex-1 overflow-y-auto p-6 space-y-3 bg-slate-900/50">
+          <div class="h-full flex items-center justify-center text-slate-500 text-xs">
+            Select a contact on the left to start real-time messaging
+          </div>
+        </div>
+
+        <!-- Chat Input Bar -->
+        <form id="chatForm" onsubmit="sendMessage(event)" class="p-4 border-t border-slate-700 bg-slate-800 flex items-center space-x-3">
+          <input id="messageInput" type="text" placeholder="Type a message (sent via SignalR real-time)..." disabled class="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-indigo-500 disabled:opacity-50">
+          <button id="sendBtn" type="submit" disabled class="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white px-5 py-2.5 rounded-xl text-sm font-semibold transition flex items-center space-x-1 shadow-md">
+            <span>Send</span>
+            <span>➤</span>
+          </button>
+        </form>
+
+      </section>
+
+    </div>
+
+  </main>
+
+  <!-- Notification Toast -->
+  <div id="toast" class="fixed bottom-6 right-6 bg-slate-800 border border-slate-700 text-white px-4 py-3 rounded-xl shadow-2xl text-xs hidden flex items-center space-x-2 transition-all duration-300">
+    <span id="toastIcon">ℹ️</span>
+    <span id="toastMsg"></span>
+  </div>
+
+  <script>
+    // State
+    let currentUser = null;
+    let authToken = null;
+    let hubConnection = null;
+    let onlineUserIds = new Set();
+    let contacts = [];
+    let activeContact = null;
+
+    function getBaseUrl() {
+      return document.getElementById('apiUrl').value.trim().replace(/\/$/, '');
+    }
+
+    function showToast(msg, icon = 'ℹ️') {
+      const toast = document.getElementById('toast');
+      document.getElementById('toastMsg').innerText = msg;
+      document.getElementById('toastIcon').innerText = icon;
+      toast.classList.remove('hidden');
+      setTimeout(() => toast.classList.add('hidden'), 4000);
+    }
+
+    function fillPreset(role) {
+      if (role === 'alice') {
+        document.getElementById('authName').value = 'Alice Smith';
+        document.getElementById('authEmail').value = 'alice@example.com';
+        document.getElementById('authPassword').value = 'Password123!';
+      } else {
+        document.getElementById('authName').value = 'Bob Jones';
+        document.getElementById('authEmail').value = 'bob@example.com';
+        document.getElementById('authPassword').value = 'Password123!';
+      }
+    }
+
+    // Auth Calls
+    async function register() {
+      const name = document.getElementById('authName').value.trim();
+      const email = document.getElementById('authEmail').value.trim();
+      const password = document.getElementById('authPassword').value;
+
+      if (!name || !email || !password) {
+        showAuthAlert('Please fill in name, email, and password.', 'error');
+        return;
+      }
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ fullName: name, email, password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Registration failed');
+
+        onLoginSuccess(data);
+        showToast('Registered and logged in!', '🎉');
+      } catch (err) {
+        showAuthAlert(err.message, 'error');
+      }
+    }
+
+    async function login() {
+      const email = document.getElementById('authEmail').value.trim();
+      const password = document.getElementById('authPassword').value;
+
+      if (!email || !password) {
+        showAuthAlert('Please fill in email and password.', 'error');
+        return;
+      }
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || 'Login failed');
+
+        onLoginSuccess(data);
+        showToast('Logged in successfully!', '👋');
+      } catch (err) {
+        showAuthAlert(err.message, 'error');
+      }
+    }
+
+    function showAuthAlert(msg, type = 'error') {
+      const el = document.getElementById('authAlert');
+      el.className = `text-xs p-3 rounded-lg ${type === 'error' ? 'bg-rose-950/80 text-rose-300 border border-rose-800' : 'bg-emerald-950/80 text-emerald-300 border border-emerald-800'}`;
+      el.innerText = msg;
+      el.classList.remove('hidden');
+    }
+
+    function onLoginSuccess(authResponse) {
+      currentUser = {
+        id: authResponse.id,
+        email: authResponse.email,
+        fullName: authResponse.fullName,
+        profilePic: authResponse.profilePic
+      };
+      authToken = authResponse.token;
+
+      // Update UI
+      document.getElementById('authView').classList.add('hidden');
+      document.getElementById('chatView').classList.remove('hidden');
+      document.getElementById('userBadge').classList.remove('hidden');
+      document.getElementById('userName').innerText = currentUser.fullName;
+      document.getElementById('userInitial').innerText = currentUser.fullName.charAt(0).toUpperCase();
+
+      // Initialize SignalR Hub Connection
+      initSignalR();
+
+      // Load Contacts
+      loadUsers();
+    }
+
+    async function logout() {
+      if (hubConnection) {
+        await hubConnection.stop();
+      }
+      currentUser = null;
+      authToken = null;
+      activeContact = null;
+      onlineUserIds.clear();
+
+      document.getElementById('chatView').classList.add('hidden');
+      document.getElementById('userBadge').classList.add('hidden');
+      document.getElementById('authView').classList.remove('hidden');
+      updateHubStatus(false);
+      showToast('Logged out.', '👋');
+    }
+
+    // SignalR Initialization
+    async function initSignalR() {
+      const hubUrl = `${getBaseUrl()}/hubs/chat`;
+
+      hubConnection = new signalR.HubConnectionBuilder()
+        .withUrl(hubUrl, {
+          accessTokenFactory: () => authToken
+        })
+        .withAutomaticReconnect()
+        .build();
+
+      // Event: UpdateOnlineUsers
+      hubConnection.on("UpdateOnlineUsers", (userIds) => {
+        console.log("Online Users Updated:", userIds);
+        onlineUserIds = new Set(userIds);
+        renderUsersList();
+        updateActiveContactStatus();
+      });
+
+      // Event: ReceiveMessage
+      hubConnection.on("ReceiveMessage", (message) => {
+        console.log("Received Real-Time Message:", message);
+        // If current chat is with this sender or receiver, append it
+        if (activeContact && (message.senderId === activeContact.id || message.receiverId === activeContact.id)) {
+          appendMessageBubble(message);
+        } else {
+          showToast(`New message from contact!`, '💬');
+        }
+      });
+
+      try {
+        await hubConnection.start();
+        updateHubStatus(true);
+        console.log("Connected to SignalR Chat Hub!");
+      } catch (err) {
+        console.error("SignalR Connection Error:", err);
+        updateHubStatus(false, err.message);
+      }
+
+      hubConnection.onreconnecting(() => updateHubStatus(false, "Reconnecting..."));
+      hubConnection.onreconnected(() => updateHubStatus(true));
+      hubConnection.onclose(() => updateHubStatus(false));
+    }
+
+    function updateHubStatus(connected, text = null) {
+      const dot = document.getElementById('hubStatusDot');
+      const statusText = document.getElementById('hubStatusText');
+      if (connected) {
+        dot.className = "w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse";
+        statusText.innerText = "Live WebSocket Connected";
+        statusText.className = "text-emerald-400 font-medium";
+      } else {
+        dot.className = "w-2.5 h-2.5 rounded-full bg-rose-500";
+        statusText.innerText = text || "Disconnected";
+        statusText.className = "text-rose-400 font-medium";
+      }
+    }
+
+    // Contacts
+    async function loadUsers() {
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/messages/users`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        if (!res.ok) throw new Error('Failed to load contacts');
+        contacts = await res.json();
+        renderUsersList();
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function renderUsersList() {
+      const list = document.getElementById('usersList');
+      if (contacts.length === 0) {
+        list.innerHTML = `<div class="p-6 text-center text-xs text-slate-500">No other users registered yet. Register a second user in another window!</div>`;
+        return;
+      }
+
+      list.innerHTML = contacts.map(c => {
+        const isOnline = onlineUserIds.has(c.id);
+        const isSelected = activeContact && activeContact.id === c.id;
+        return `
+          <div onclick="selectContact('${c.id}')" class="p-3.5 flex items-center justify-between cursor-pointer transition ${isSelected ? 'bg-indigo-950/60 border-l-4 border-indigo-500' : 'hover:bg-slate-700/40'}">
+            <div class="flex items-center space-x-3">
+              <div class="relative">
+                <div class="w-9 h-9 rounded-full bg-slate-700 flex items-center justify-center font-bold text-xs text-indigo-300">
+                  ${c.fullName.charAt(0).toUpperCase()}
+                </div>
+                <span class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 border-slate-800 ${isOnline ? 'bg-emerald-500' : 'bg-slate-500'}"></span>
+              </div>
+              <div>
+                <p class="text-xs font-semibold text-slate-200">${c.fullName}</p>
+                <p class="text-[10px] text-slate-400">${c.email}</p>
+              </div>
+            </div>
+            <span class="text-[10px] font-medium px-2 py-0.5 rounded-full ${isOnline ? 'bg-emerald-950 text-emerald-400 border border-emerald-800' : 'bg-slate-900 text-slate-500 border border-slate-700'}">
+              ${isOnline ? 'Online' : 'Offline'}
+            </span>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function selectContact(contactId) {
+      activeContact = contacts.find(c => c.id === contactId);
+      if (!activeContact) return;
+
+      renderUsersList();
+
+      // Update header
+      document.getElementById('activeUserName').innerText = activeContact.fullName;
+      document.getElementById('activeUserAvatar').innerText = activeContact.fullName.charAt(0).toUpperCase();
+      document.getElementById('activeUserE2EStatus').classList.remove('hidden');
+      updateActiveContactStatus();
+
+      // Enable input
+      document.getElementById('messageInput').disabled = false;
+      document.getElementById('sendBtn').disabled = false;
+      document.getElementById('messageInput').focus();
+
+      // Load past messages
+      await loadMessageHistory(activeContact.id);
+    }
+
+    function updateActiveContactStatus() {
+      if (!activeContact) return;
+      const isOnline = onlineUserIds.has(activeContact.id);
+      const dot = document.getElementById('activeUserOnlineDot');
+      const txt = document.getElementById('activeUserOnlineText');
+
+      if (isOnline) {
+        dot.className = "w-2 h-2 rounded-full bg-emerald-500";
+        txt.className = "text-xs text-emerald-400 font-medium";
+        txt.innerText = "🟢 Online";
+      } else {
+        dot.className = "w-2 h-2 rounded-full bg-slate-500";
+        txt.className = "text-xs text-slate-400 font-medium";
+        txt.innerText = "⚪ Offline";
+      }
+    }
+
+    async function loadMessageHistory(contactId) {
+      const container = document.getElementById('messagesContainer');
+      container.innerHTML = `<div class="h-full flex items-center justify-center text-slate-500 text-xs">Loading message history...</div>`;
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/messages/${contactId}`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        if (!res.ok) throw new Error('Failed to load messages');
+        const messages = await res.json();
+
+        if (messages.length === 0) {
+          container.innerHTML = `<div class="h-full flex items-center justify-center text-slate-500 text-xs">No messages yet. Say hello!</div>`;
+          return;
+        }
+
+        container.innerHTML = '';
+        messages.forEach(m => appendMessageBubble(m));
+        scrollMessagesToBottom();
+      } catch (err) {
+        container.innerHTML = `<div class="text-rose-400 text-xs text-center p-4">Error loading messages: ${err.message}</div>`;
+      }
+    }
+
+    function appendMessageBubble(message) {
+      const container = document.getElementById('messagesContainer');
+      const isMe = message.senderId === currentUser.id;
+
+      const time = new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+      const bubble = document.createElement('div');
+      bubble.className = `flex flex-col ${isMe ? 'items-end' : 'items-start'}`;
+      bubble.innerHTML = `
+        <div class="max-w-[75%] rounded-2xl px-4 py-2 text-sm shadow ${isMe ? 'bg-indigo-600 text-white rounded-br-none' : 'bg-slate-700 text-slate-100 rounded-bl-none'}">
+          <p class="break-words font-mono text-xs">${escapeHtml(message.text || '')}</p>
+          ${message.imageUrl ? `<img src="${message.imageUrl}" class="mt-2 rounded-lg max-h-48 border border-slate-600" />` : ''}
+          <div class="flex items-center justify-end space-x-1 mt-1 text-[10px] text-slate-300/70">
+            <span>${time}</span>
+            <span>🔒</span>
+          </div>
+        </div>
+      `;
+      container.appendChild(bubble);
+      scrollMessagesToBottom();
+    }
+
+    function scrollMessagesToBottom() {
+      const container = document.getElementById('messagesContainer');
+      container.scrollTop = container.scrollHeight;
+    }
+
+    function escapeHtml(text) {
+      const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+      return text.replace(/[&<>"']/g, m => map[m]);
+    }
+
+    // Send Message via SignalR Live Hub
+    async function sendMessage(e) {
+      e.preventDefault();
+      const input = document.getElementById('messageInput');
+      const text = input.value.trim();
+      if (!text || !activeContact || !hubConnection) return;
+
+      input.value = '';
+
+      try {
+        // Invoke Hub method SendMessage(Guid receiverId, string? text, string? imageUrl)
+        await hubConnection.invoke("SendMessage", activeContact.id, text, null);
+      } catch (err) {
+        console.error("Failed to send message via SignalR:", err);
+        showToast(`Send failed: ${err.message}`, '⚠️');
+      }
+    }
+
+    // E2EE Toolbox Actions
+    async function uploadPrekeyBundle() {
+      if (!authToken) return;
+      const sampleBundle = {
+        identityPublicKey: btoa("sample-curve25519-identity-key-" + Date.now()),
+        signedPrekey: btoa("sample-signed-prekey-" + Date.now()),
+        signedPrekeySignature: btoa("sample-signature-" + Date.now()),
+        signedPrekeyId: 1,
+        oneTimePrekeys: [
+          { keyId: 1, publicKey: btoa("otp-key-1-" + Date.now()) },
+          { keyId: 2, publicKey: btoa("otp-key-2-" + Date.now()) },
+          { keyId: 3, publicKey: btoa("otp-key-3-" + Date.now()) }
+        ]
+      };
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/keys/upload-bundle`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${authToken}`
+          },
+          body: JSON.stringify(sampleBundle)
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message);
+        showToast('Prekey bundle uploaded (Identity + 3 OTPs)!', '🔐');
+      } catch (err) {
+        showToast(`Failed: ${err.message}`, '⚠️');
+      }
+    }
+
+    async function checkPrekeyCount() {
+      if (!authToken) return;
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/keys/prekey-count`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        const data = await res.json();
+        showToast(`Remaining Unconsumed OTPs: ${data.remainingCount}`, '🔢');
+      } catch (err) {
+        showToast(`Failed: ${err.message}`, '⚠️');
+      }
+    }
+
+    async function fetchActiveTargetPrekey() {
+      if (!authToken || !activeContact) {
+        showToast('Please select a contact first!', '⚠️');
+        return;
+      }
+
+      try {
+        const res = await fetch(`${getBaseUrl()}/api/keys/bundle/${activeContact.id}`, {
+          headers: { 'Authorization': `Bearer ${authToken}` }
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message);
+
+        console.log("Fetched Prekey Bundle:", data);
+        const otpInfo = data.oneTimePrekey ? `Consumed OTP Key #${data.oneTimePrekey.keyId}` : 'Pool empty';
+        alert(`Fetched ${activeContact.fullName}'s Prekey Bundle:\n\nIdentity Key: ${data.identityPublicKey}\nSigned Prekey: ${data.signedPrekey}\n${otpInfo}`);
+      } catch (err) {
+        showToast(`Failed: ${err.message}`, '⚠️');
+      }
+    }
+  </script>
+</body>
+</html>

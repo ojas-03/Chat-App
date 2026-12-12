@@ -1,0 +1,479 @@
+{
+  "info": {
+    "name": "ChatApp V1 - Full API Collection",
+    "description": "Complete test suite for ChatApp V1 backend (.NET 9, PostgreSQL, E2EE Prekeys, Hybrid JWT). Includes automated token-saving scripts so you don't have to copy-paste tokens or IDs manually.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:5248",
+      "type": "string"
+    },
+    {
+      "key": "aliceToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "aliceId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bobToken",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "bobId",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Authentication",
+      "item": [
+        {
+          "name": "Register Alice (auto-saves token & ID)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201 || pm.response.code === 200) {",
+                  "    var data = pm.response.json();",
+                  "    if (data.token) {",
+                  "        pm.collectionVariables.set('aliceToken', data.token);",
+                  "        console.log('Saved aliceToken:', data.token);",
+                  "    }",
+                  "    if (data.id) {",
+                  "        pm.collectionVariables.set('aliceId', data.id);",
+                  "        console.log('Saved aliceId:', data.id);",
+                  "    }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"alice@example.com\",\n  \"fullName\": \"Alice Smith\",\n  \"password\": \"Password123!\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "register"]
+            }
+          }
+        },
+        {
+          "name": "Register Bob (auto-saves token & ID)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 201 || pm.response.code === 200) {",
+                  "    var data = pm.response.json();",
+                  "    if (data.token) {",
+                  "        pm.collectionVariables.set('bobToken', data.token);",
+                  "        console.log('Saved bobToken:', data.token);",
+                  "    }",
+                  "    if (data.id) {",
+                  "        pm.collectionVariables.set('bobId', data.id);",
+                  "        console.log('Saved bobId:', data.id);",
+                  "    }",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"bob@example.com\",\n  \"fullName\": \"Bob Jones\",\n  \"password\": \"Password123!\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "register"]
+            }
+          }
+        },
+        {
+          "name": "Login Alice (refreshes token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    var data = pm.response.json();",
+                  "    if (data.token) pm.collectionVariables.set('aliceToken', data.token);",
+                  "    if (data.id) pm.collectionVariables.set('aliceId', data.id);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"alice@example.com\",\n  \"password\": \"Password123!\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "Login Bob (refreshes token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "    var data = pm.response.json();",
+                  "    if (data.token) pm.collectionVariables.set('bobToken', data.token);",
+                  "    if (data.id) pm.collectionVariables.set('bobId', data.id);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"bob@example.com\",\n  \"password\": \"Password123!\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "login"]
+            }
+          }
+        },
+        {
+          "name": "Check Session (Alice)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/check",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "check"]
+            }
+          }
+        },
+        {
+          "name": "Get Profile (Bob)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bobToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "profile"]
+            }
+          }
+        },
+        {
+          "name": "Update Profile (Alice Name/Photo)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "fullName",
+                  "value": "Alice S. Smith",
+                  "type": "text"
+                },
+                {
+                  "key": "profilePic",
+                  "type": "file",
+                  "src": [],
+                  "description": "Optional: upload image file to test Cloudinary upload"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/update-profile",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "update-profile"]
+            }
+          }
+        },
+        {
+          "name": "Logout (Alice)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/logout",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "auth", "logout"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Contacts & Messages",
+      "item": [
+        {
+          "name": "Get Sidebar Contacts (Alice sees Bob)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/messages/users",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "messages", "users"]
+            }
+          }
+        },
+        {
+          "name": "Alice sends Message to Bob",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "text",
+                  "value": "bXkgZW5jcnlwdGVkIGNpcGhlcnRleHQgbWVzc2FnZQ==",
+                  "type": "text",
+                  "description": "Opaque Base64 ciphertext for E2EE"
+                },
+                {
+                  "key": "image",
+                  "type": "file",
+                  "src": [],
+                  "description": "Optional: image file to test Cloudinary upload"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/messages/send/{{bobId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "messages", "send", "{{bobId}}"]
+            }
+          }
+        },
+        {
+          "name": "Bob sends Message to Alice",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bobToken}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "text",
+                  "value": "cmVwbHlfY2lwaGVydGV4dF9mcm9tX2JvYg==",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/messages/send/{{aliceId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "messages", "send", "{{aliceId}}"]
+            }
+          }
+        },
+        {
+          "name": "Get Conversation History (Alice & Bob)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/messages/{{bobId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "messages", "{{bobId}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. E2E Encryption (X3DH Prekeys)",
+      "item": [
+        {
+          "name": "Bob Uploads Prekey Bundle",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bobToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"identityPublicKey\": \"bXktaWRlbnRpdHktcHVibGljLWtleS0yMDI2\",\n  \"signedPrekey\": \"bXktc2lnbmVkLXByZWtleS0yMDI2\",\n  \"signedPrekeySignature\": \"bXktc2lnbmF0dXJlLTIwMjY=\",\n  \"signedPrekeyId\": 1,\n  \"oneTimePrekeys\": [\n    {\n      \"keyId\": 1,\n      \"publicKey\": \"b25lLXRpbWUtcHVibGljLWtleS0x\"\n    },\n    {\n      \"keyId\": 2,\n      \"publicKey\": \"b25lLXRpbWUtcHVibGljLWtleS0y\"\n    },\n    {\n      \"keyId\": 3,\n      \"publicKey\": \"b25lLXRpbWUtcHVibGljLWtleS0z\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/keys/upload-bundle",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "keys", "upload-bundle"]
+            }
+          }
+        },
+        {
+          "name": "Bob Checks Remaining Prekey Count (Initial: 3)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bobToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/keys/prekey-count",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "keys", "prekey-count"]
+            }
+          }
+        },
+        {
+          "name": "Alice Fetches Bob's Bundle (Consumes OTP 1)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/keys/bundle/{{bobId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "keys", "bundle", "{{bobId}}"]
+            }
+          }
+        },
+        {
+          "name": "Bob Checks Remaining Prekey Count (Now: 2)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{bobToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/keys/prekey-count",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "keys", "prekey-count"]
+            }
+          }
+        },
+        {
+          "name": "Alice Fetches Bob's Bundle Again (Consumes OTP 2)",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{aliceToken}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/keys/bundle/{{bobId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "keys", "bundle", "{{bobId}}"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -20,8 +20,7 @@ public class AuthService : IAuthService
     public async Task<AuthResponse> RegisterAsync(RegisterRequest request)
     {
         // Check if user already exists
-        var existingUser = await _context.Users
-            .FirstOrDefaultAsync(u => u.Email == request.Email);
+        var existingUser = await _context.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
 
         if (existingUser != null)
             throw new InvalidOperationException("A user with this email already exists.");
@@ -65,7 +64,7 @@ public class AuthService : IAuthService
 
     public async Task<UserProfileResponse> UpdateProfileAsync(Guid userId, UpdateProfileRequest request)
     {
-        var user = await _context.Users.FindAsync(userId)
+        var user = await _context.Users.FindAsync(userId) 
             ?? throw new KeyNotFoundException("User not found.");
 
         if (!string.IsNullOrWhiteSpace(request.FullName))

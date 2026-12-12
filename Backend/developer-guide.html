@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="en" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChatApp Backend — Developer Architecture & Implementation Manual</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Mermaid.js for Diagrams -->
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script>
+    mermaid.initialize({ startOnLoad: true, theme: 'dark' });
+  </script>
+  <style>
+    pre code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+    .callout-info { border-left: 4px solid #3b82f6; background: rgba(59, 130, 246, 0.08); }
+    .callout-success { border-left: 4px solid #10b981; background: rgba(16, 185, 129, 0.08); }
+    .callout-warning { border-left: 4px solid #f59e0b; background: rgba(245, 158, 11, 0.08); }
+    .callout-purple { border-left: 4px solid #8b5cf6; background: rgba(139, 92, 246, 0.08); }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-200 font-sans antialiased selection:bg-indigo-500 selection:text-white">
+
+  <!-- Top App Navigation -->
+  <header class="sticky top-0 z-50 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-6 py-4 flex items-center justify-between shadow-lg">
+    <div class="flex items-center space-x-3">
+      <div class="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center font-black text-xl text-white shadow-md shadow-indigo-500/20">
+        ⚡
+      </div>
+      <div>
+        <h1 class="text-lg font-bold text-white tracking-tight flex items-center gap-2">
+          ChatApp .NET 9 Backend
+          <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">Architecture Manual</span>
+        </h1>
+        <p class="text-xs text-slate-400">PostgreSQL • SignalR • Hybrid JWT • E2EE (X3DH Relay) • Cloudinary</p>
+      </div>
+    </div>
+    <div class="flex items-center space-x-3">
+      <a href="test-chat.html" target="_blank" class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-1.5 shadow-sm">
+        <span>▶</span> Open Real-Time Tester
+      </a>
+    </div>
+  </header>
+
+  <div class="max-w-7xl mx-auto flex px-6 py-8 gap-8">
+
+    <!-- Sticky Table of Contents (Left Sidebar) -->
+    <aside class="hidden lg:block w-72 shrink-0">
+      <div class="sticky top-24 bg-slate-900/60 border border-slate-800/80 rounded-2xl p-5 backdrop-blur-sm max-h-[calc(100vh-8rem)] overflow-y-auto space-y-3">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Documentation Outline</h3>
+        <nav class="space-y-1 text-xs">
+          <a href="#overview" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">1. Architectural Vision</a>
+          <a href="#database" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">2. Database Schema (PostgreSQL)</a>
+          <a href="#models" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">3. Domain Models & DTOs</a>
+          <a href="#services" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">4. Application Services</a>
+          <a href="#controllers" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">5. Controllers & Endpoints</a>
+          <a href="#signalr" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">6. SignalR Real-Time Hub</a>
+          <a href="#e2ee" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">7. E2EE (X3DH Protocol)</a>
+          <a href="#simulations" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">8. Execution Traces & Simulations</a>
+          <a href="#hardening" class="block py-1.5 px-2.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition">9. Security & Hardening</a>
+        </nav>
+      </div>
+    </aside>
+
+    <!-- Main Content Area -->
+    <main class="flex-1 min-w-0 space-y-16 pb-20">
+
+      <!-- Section 1: Overview -->
+      <section id="overview" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 1</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">Architectural Vision & System Design</h2>
+        </div>
+
+        <p class="text-slate-300 text-sm leading-relaxed">
+          The ChatApp backend is an asynchronous, high-concurrency <strong>ASP.NET Core 9 Web API</strong> backed by <strong>PostgreSQL</strong> via Entity Framework Core and Npgsql. It serves as both a RESTful resource server and a real-time WebSocket messaging gateway.
+        </p>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+            <div class="text-indigo-400 font-bold text-sm flex items-center gap-2">
+              <span>🛡️</span> Zero-Knowledge Server Relay
+            </div>
+            <p class="text-slate-400 leading-normal">
+              The server acts strictly as a public prekey directory and blind ciphertext router. It never possesses private identity keys, never decrypts message payloads, and cannot inspect media content.
+            </p>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+            <div class="text-emerald-400 font-bold text-sm flex items-center gap-2">
+              <span>🔑</span> Hybrid Triple-Auth Pipeline
+            </div>
+            <p class="text-slate-400 leading-normal">
+              Accepts authentication from three sources seamlessly: HTTP-only cookies (XSS-resistant web clients), <code>Authorization: Bearer</code> headers (mobile apps), and query strings (WebSocket handshake).
+            </p>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+            <div class="text-amber-400 font-bold text-sm flex items-center gap-2">
+              <span>⚡</span> Atomic Real-Time Presence
+            </div>
+            <p class="text-slate-400 leading-normal">
+              Multi-device presence tracking tracks multiple simultaneous connections per user using a thread-safe singleton dictionary, broadcasting live state transitions instantly over SignalR.
+            </p>
+          </div>
+          <div class="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2">
+            <div class="text-violet-400 font-bold text-sm flex items-center gap-2">
+              <span>🚀</span> Direct Memory Buffering
+            </div>
+            <p class="text-slate-400 leading-normal">
+              File uploads stream directly in RAM up to 50MB, bypassing Windows disk temp-file creation and streaming directly into Cloudinary CDN with automatic format optimization.
+            </p>
+          </div>
+        </div>
+
+        <!-- High Level Architecture Diagram -->
+        <div class="bg-slate-900/90 border border-slate-800 p-6 rounded-2xl shadow-xl">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">High-Level System Topology</h4>
+          <div class="mermaid">
+flowchart TB
+    subgraph Clients["Client Layer"]
+        Web["Vue 3 Web App"]
+        Mobile["Mobile Apps (Flutter / React Native)"]
+    end
+
+    subgraph Gateway["ASP.NET Core Pipeline"]
+        Kestrel["Kestrel Web Server (50MB RAM Buffer)"]
+        AuthMid["Hybrid JWT Authenticator (Cookie / Bearer / Query)"]
+    end
+
+    subgraph AppServices["Application Core"]
+        AuthSvc["AuthService"]
+        MsgSvc["MessageService"]
+        KeySvc["KeyService (E2EE Directory)"]
+        PresenceSvc["InMemoryPresenceTracker"]
+        CloudSvc["CloudinaryService"]
+        Hub["ChatHub (SignalR WebSockets)"]
+    end
+
+    subgraph Storage["Data & External Services"]
+        PG[("PostgreSQL chatapp Schema")]
+        CDN["Cloudinary Media CDN"]
+    end
+
+    Web & Mobile --> Kestrel --> AuthMid
+    AuthMid --> AuthSvc & MsgSvc & KeySvc & Hub & CloudSvc
+    Hub --> PresenceSvc
+    AuthSvc & MsgSvc & KeySvc --> PG
+    CloudSvc --> CDN
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: Database -->
+      <section id="database" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 2</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">PostgreSQL Database Schema Deep Dive</h2>
+        </div>
+
+        <p class="text-slate-300 text-sm leading-relaxed">
+          The persistence model resides inside the dedicated PostgreSQL schema <code class="text-indigo-300 font-mono">chatapp</code>. All tables leverage UUID primary keys generated server-side with <code class="text-indigo-300 font-mono">gen_random_uuid()</code> to prevent resource enumeration attacks.
+        </p>
+
+        <!-- Mermaid ER Diagram -->
+        <div class="bg-slate-900/90 border border-slate-800 p-6 rounded-2xl shadow-xl">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">Entity Relationship Diagram (ERD)</h4>
+          <div class="mermaid">
+erDiagram
+    users ||--o{ messages : "sends (sender_id)"
+    users ||--o{ messages : "receives (receiver_id)"
+    users ||--o| prekey_bundles : "owns (1-to-1)"
+    users ||--o{ device_tokens : "registers"
+    users ||--o{ call_sessions : "initiates"
+    users ||--o{ call_participants : "participates"
+    prekey_bundles ||--o{ one_time_prekeys : "contains"
+    call_sessions ||--o{ call_participants : "includes"
+
+    users {
+        uuid id PK
+        varchar email UK
+        varchar full_name
+        varchar password_hash
+        text profile_pic
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    messages {
+        uuid id PK
+        uuid sender_id FK
+        uuid receiver_id FK
+        text text
+        text image_url
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    prekey_bundles {
+        uuid id PK
+        uuid user_id FK, UK
+        text identity_public_key
+        text signed_prekey
+        text signed_prekey_signature
+        int signed_prekey_id
+        timestamptz created_at
+    }
+
+    one_time_prekeys {
+        uuid id PK
+        uuid bundle_id FK
+        int key_id
+        text public_key
+        boolean is_consumed
+        timestamptz consumed_at
+    }
+          </div>
+        </div>
+
+        <!-- Table Details Cards -->
+        <div class="space-y-4">
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-white text-sm font-mono flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-indigo-500"></span> chatapp.users
+              </h3>
+              <span class="text-[11px] text-slate-400 font-mono">Identity & Credentials</span>
+            </div>
+            <p class="text-xs text-slate-300">
+              Stores primary account details. The <code class="font-mono text-indigo-300">email</code> column has a unique index for instant lookup. Passwords are saved as 60-character BCrypt hashes with automatic salts. Updated automatically via the PostgreSQL trigger <code class="font-mono text-indigo-300">trigger_users_updated_at</code>.
+            </p>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-white text-sm font-mono flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span> chatapp.messages
+              </h3>
+              <span class="text-[11px] text-slate-400 font-mono">Encrypted Transcripts</span>
+            </div>
+            <p class="text-xs text-slate-300">
+              Stores message logs. The <code class="font-mono text-indigo-300">text</code> column contains the opaque Base64-encoded encrypted envelope. Equipped with <strong>two bidirectional composite indexes</strong>:
+            </p>
+            <div class="p-3 bg-slate-950 rounded-lg text-xs font-mono text-slate-300 overflow-x-auto border border-slate-800">
+              CREATE INDEX idx_messages_sender_receiver ON chatapp.messages (sender_id, receiver_id, created_at DESC);<br/>
+              CREATE INDEX idx_messages_receiver_sender ON chatapp.messages (receiver_id, sender_id, created_at DESC);
+            </div>
+            <p class="text-xs text-slate-400">
+              <em>Why bidirectional?</em> Querying a conversation requires <code>(sender = A AND receiver = B) OR (sender = B AND receiver = A)</code>. These indexes allow PostgreSQL to perform fast index range scans rather than full table scans.
+            </p>
+          </div>
+
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="font-bold text-white text-sm font-mono flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-purple-500"></span> chatapp.prekey_bundles & chatapp.one_time_prekeys
+              </h3>
+              <span class="text-[11px] text-slate-400 font-mono">X3DH Public Key Directory</span>
+            </div>
+            <p class="text-xs text-slate-300">
+              Implements the Extended Triple Diffie-Hellman (X3DH) public directory. <code class="font-mono text-indigo-300">prekey_bundles</code> enforces <code class="font-mono text-indigo-300">UNIQUE(user_id)</code> to store 1 bundle per user. <code class="font-mono text-indigo-300">one_time_prekeys</code> contains single-use keys and features a <strong>filtered partial index</strong>:
+            </p>
+            <div class="p-3 bg-slate-950 rounded-lg text-xs font-mono text-slate-300 overflow-x-auto border border-slate-800">
+              CREATE INDEX idx_otp_unconsumed ON chatapp.one_time_prekeys (bundle_id, is_consumed) WHERE NOT is_consumed;
+            </div>
+            <p class="text-xs text-slate-400">
+              This index allows the server to locate and consume an unused OTP in $O(1)$ constant time, completely ignoring thousands of already-consumed historical keys.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: Models & DTOs -->
+      <section id="models" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 3</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">Domain Models vs Data Transfer Objects (DTOs)</h2>
+        </div>
+
+        <p class="text-slate-300 text-sm leading-relaxed">
+          The backend maintains a strict separation between <strong>Entities</strong> (Database representation) and <strong>DTOs</strong> (Network contracts).
+        </p>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-xs text-left text-slate-300">
+            <thead class="bg-slate-900 uppercase text-[10px] tracking-wider text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="p-3.5">Category</th>
+                <th class="p-3.5">Class / Record</th>
+                <th class="p-3.5">Key Properties</th>
+                <th class="p-3.5">Security & Design Purpose</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800 bg-slate-950">
+              <tr>
+                <td class="p-3.5 font-bold text-indigo-400">Entity</td>
+                <td class="p-3.5 font-mono">User.cs</td>
+                <td class="p-3.5 font-mono text-slate-400">Id, Email, FullName, PasswordHash, ProfilePic...</td>
+                <td class="p-3.5">Direct EF Core mapping to PostgreSQL. Holds the sensitive <code>PasswordHash</code>.</td>
+              </tr>
+              <tr>
+                <td class="p-3.5 font-bold text-indigo-400">Entity</td>
+                <td class="p-3.5 font-mono">Message.cs</td>
+                <td class="p-3.5 font-mono text-slate-400">Id, SenderId, ReceiverId, Text, ImageUrl...</td>
+                <td class="p-3.5">Stores the message record. <code>Text</code> contains opaque ciphertext.</td>
+              </tr>
+              <tr>
+                <td class="p-3.5 font-bold text-emerald-400">DTO</td>
+                <td class="p-3.5 font-mono">AuthResponse</td>
+                <td class="p-3.5 font-mono text-slate-400">Id, Email, FullName, ProfilePic, Token</td>
+                <td class="p-3.5">Returned on Register/Login. Completely omits <code>PasswordHash</code> for security.</td>
+              </tr>
+              <tr>
+                <td class="p-3.5 font-bold text-emerald-400">DTO</td>
+                <td class="p-3.5 font-mono">SendMessageRequest</td>
+                <td class="p-3.5 font-mono text-slate-400">Text, Image (IFormFile)</td>
+                <td class="p-3.5">Accepts incoming payload via multipart/form-data.</td>
+              </tr>
+              <tr>
+                <td class="p-3.5 font-bold text-emerald-400">DTO</td>
+                <td class="p-3.5 font-mono">PrekeyBundleResponse</td>
+                <td class="p-3.5 font-mono text-slate-400">IdentityPublicKey, SignedPrekey, OneTimePrekey?</td>
+                <td class="p-3.5">Contains exactly one consumed One-Time Prekey for initiating X3DH session.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 4: Services -->
+      <section id="services" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 4</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">Application Services & Business Logic</h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- AuthService -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-indigo-400 text-sm flex items-center gap-2">
+              <span>👤</span> AuthService.cs (IAuthService)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li><strong>Registration</strong>: Verifies email uniqueness, hashes password with BCrypt (11 work-factor rounds), generates JWT.</li>
+              <li><strong>Login</strong>: Fetches user by email, verifies password in constant time via <code>BCrypt.Verify</code>, returns token.</li>
+              <li><strong>Profile Update</strong>: Updates display name and persists Cloudinary photo URLs.</li>
+            </ul>
+          </div>
+
+          <!-- JwtTokenService -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-indigo-400 text-sm flex items-center gap-2">
+              <span>🔑</span> JwtTokenService.cs (IJwtTokenService)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li>Generates HMAC-SHA256 tokens using the secret key from <code>appsettings.json</code> / User Secrets.</li>
+              <li>Encodes claims: <code>NameIdentifier</code> (User GUID), <code>Email</code>, <code>Name</code>.</li>
+              <li>Configures a 7-day expiration lifespan.</li>
+            </ul>
+          </div>
+
+          <!-- InMemoryPresenceTracker -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-emerald-400 text-sm flex items-center gap-2">
+              <span>🟢</span> InMemoryPresenceTracker.cs (IPresenceTracker)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li>Registered as a <strong>Singleton</strong>.</li>
+              <li>Maintains <code>ConcurrentDictionary&lt;Guid, HashSet&lt;string&gt;&gt;</code>.</li>
+              <li>Tracks multiple devices/tabs per user simultaneously.</li>
+              <li>Returns <code>isNewlyOnline = true</code> only when 1st device connects.</li>
+              <li>Returns <code>isNowOffline = true</code> only when last device disconnects.</li>
+            </ul>
+          </div>
+
+          <!-- KeyService -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-purple-400 text-sm flex items-center gap-2">
+              <span>🔐</span> KeyService.cs (IKeyService)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li><strong>UploadBundleAsync</strong>: Upserts identity and signed prekey, appends batches of disposable OTPs.</li>
+              <li><strong>FetchBundleAsync</strong>: Finds first unused OTP, marks <code>is_consumed = true</code> and <code>consumed_at = UtcNow</code> atomically.</li>
+              <li><strong>GetPrekeyCountAsync</strong>: Counts remaining unconsumed OTP keys for replenishing warnings.</li>
+            </ul>
+          </div>
+
+          <!-- MessageService -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-amber-400 text-sm flex items-center gap-2">
+              <span>💬</span> MessageService.cs (IMessageService)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li><strong>SendMessageAsync</strong>: Persists the encrypted envelope to PostgreSQL.</li>
+              <li><strong>GetMessagesAsync</strong>: Queries bidirectional message history chronologically.</li>
+              <li><strong>GetUsersForSidebarAsync</strong>: Returns all other registered contacts.</li>
+            </ul>
+          </div>
+
+          <!-- CloudinaryService -->
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-3">
+            <h3 class="font-bold text-sky-400 text-sm flex items-center gap-2">
+              <span>☁️</span> CloudinaryService.cs (ICloudinaryService)
+            </h3>
+            <ul class="text-xs text-slate-300 space-y-1.5 list-disc list-inside">
+              <li>Reads file stream directly from RAM via <code>file.OpenReadStream()</code>.</li>
+              <li>Uploads to folder <code>chatapp/</code> with auto-formatting and auto-quality.</li>
+              <li>Returns the secure HTTPS CDN asset URL.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 5: Controllers -->
+      <section id="controllers" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 5</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">REST API Controllers & Endpoints Reference</h2>
+        </div>
+
+        <div class="overflow-x-auto rounded-xl border border-slate-800">
+          <table class="w-full text-xs text-left text-slate-300">
+            <thead class="bg-slate-900 uppercase text-[10px] tracking-wider text-slate-400 border-b border-slate-800">
+              <tr>
+                <th class="p-3">Verb</th>
+                <th class="p-3">Endpoint Route</th>
+                <th class="p-3">Auth</th>
+                <th class="p-3">Request Payload</th>
+                <th class="p-3">Primary Action</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800 bg-slate-950 font-mono text-[11px]">
+              <tr>
+                <td class="p-3 text-emerald-400 font-bold">POST</td>
+                <td class="p-3 text-white">/api/auth/register</td>
+                <td class="p-3 text-slate-500">None</td>
+                <td class="p-3 text-slate-400">{ email, fullName, password }</td>
+                <td class="p-3 font-sans text-slate-300">Hashes password, creates user, issues JWT and cookie.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-emerald-400 font-bold">POST</td>
+                <td class="p-3 text-white">/api/auth/login</td>
+                <td class="p-3 text-slate-500">None</td>
+                <td class="p-3 text-slate-400">{ email, password }</td>
+                <td class="p-3 font-sans text-slate-300">Verifies BCrypt hash, issues JWT and cookie.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-emerald-400 font-bold">POST</td>
+                <td class="p-3 text-white">/api/auth/logout</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Deletes the <code>jwt</code> cookie.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-sky-400 font-bold">GET</td>
+                <td class="p-3 text-white">/api/auth/check</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Validates session, returns current user's profile.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-amber-400 font-bold">PUT</td>
+                <td class="p-3 text-white">/api/auth/update-profile</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-400">multipart: fullName, profilePic</td>
+                <td class="p-3 font-sans text-slate-300">Uploads image to Cloudinary in memory, updates profile.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-sky-400 font-bold">GET</td>
+                <td class="p-3 text-white">/api/messages/users</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Returns all other users for the contact sidebar.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-sky-400 font-bold">GET</td>
+                <td class="p-3 text-white">/api/messages/{userId}</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Fetches bidirectional chat history with target user.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-emerald-400 font-bold">POST</td>
+                <td class="p-3 text-white">/api/messages/send/{receiverId}</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-400">multipart: text, image</td>
+                <td class="p-3 font-sans text-slate-300">Persists message and optional Cloudinary media attachment.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-emerald-400 font-bold">POST</td>
+                <td class="p-3 text-white">/api/keys/upload-bundle</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-400">{ identityKey, signedPrekey, otps }</td>
+                <td class="p-3 font-sans text-slate-300">Upserts user's cryptographic prekey material.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-sky-400 font-bold">GET</td>
+                <td class="p-3 text-white">/api/keys/bundle/{userId}</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Atomically fetches bundle and consumes 1 OTP key.</td>
+              </tr>
+              <tr>
+                <td class="p-3 text-sky-400 font-bold">GET</td>
+                <td class="p-3 text-white">/api/keys/prekey-count</td>
+                <td class="p-3 text-indigo-400">Bearer / Cookie</td>
+                <td class="p-3 text-slate-500">Empty</td>
+                <td class="p-3 font-sans text-slate-300">Returns remaining unconsumed OTP count.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Section 6: SignalR Hub -->
+      <section id="signalr" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 6</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">Real-Time SignalR Hub Architecture</h2>
+        </div>
+
+        <p class="text-slate-300 text-sm leading-relaxed">
+          The real-time hub is mapped to <code class="font-mono text-indigo-300">/hubs/chat</code>. It coordinates live WebSocket messaging, delivery confirmations, and presence broadcasting.
+        </p>
+
+        <!-- SignalR Sequence Diagram -->
+        <div class="bg-slate-900/90 border border-slate-800 p-6 rounded-2xl shadow-xl">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">SignalR Real-Time Flow</h4>
+          <div class="mermaid">
+sequenceDiagram
+    autonumber
+    actor Alice as Alice
+    participant Hub as ChatHub (/hubs/chat)
+    participant Tracker as InMemoryPresenceTracker
+    participant DB as PostgreSQL
+    actor Bob as Bob
+
+    Alice->>Hub: WebSocket Connect (?access_token=jwt)
+    Hub->>Tracker: TrackConnectionAsync(AliceId, ConnId)
+    Tracker-->>Hub: isNewlyOnline = true
+    Hub->>Alice: Send UpdateOnlineUsers([AliceId, BobId])
+    Hub->>Bob: Broadcast UpdateOnlineUsers([AliceId, BobId])
+
+    Alice->>Hub: Invoke SendMessage(receiverId, ciphertext, null)
+    Hub->>DB: INSERT INTO chatapp.messages
+    Hub->>Tracker: GetConnectionsForUserAsync(BobId)
+    Tracker-->>Hub: returns [Bob_Conn_1, Bob_Conn_2]
+    Hub->>Bob: SendAsync("ReceiveMessage", message)
+    Hub->>Alice: Echo ReceiveMessage to Alice's other active tabs
+
+    Bob->>Hub: Disconnects
+    Hub->>Tracker: UntrackConnectionAsync(BobId, Bob_Conn)
+    Tracker-->>Hub: isNowOffline = true
+    Hub->>Alice: Broadcast UpdateOnlineUsers([AliceId])
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 7: E2EE Protocol -->
+      <section id="e2ee" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 7</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">End-to-End Encryption (Signal / X3DH)</h2>
+        </div>
+
+        <div class="callout-purple p-5 rounded-2xl space-y-2">
+          <h4 class="text-sm font-bold text-violet-300">Zero-Knowledge Guarantee</h4>
+          <p class="text-xs text-slate-300 leading-relaxed">
+            In our architecture, the backend never sees unencrypted message text. Private keys are generated on user devices using Curve25519 and never transmitted across the network. The server stores only public keys and blind ciphertexts.
+          </p>
+        </div>
+
+        <div class="bg-slate-900/90 border border-slate-800 p-6 rounded-2xl shadow-xl">
+          <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-4">Extended Triple Diffie-Hellman (X3DH) Protocol</h4>
+          <div class="mermaid">
+sequenceDiagram
+    autonumber
+    actor Bob as Bob (Receiver)
+    participant Server as ASP.NET Core KeysController
+    participant DB as PostgreSQL
+    actor Alice as Alice (Sender)
+
+    Bob->>Bob: Generates Identity Key (IK_B), Signed Prekey (SPK_B), and 100 One-Time Prekeys (OPK_B)
+    Bob->>Server: POST /api/keys/upload-bundle { IK_B, SPK_B, OPK_1..100 }
+    Server->>DB: Upsert prekey_bundles & Bulk Insert one_time_prekeys
+
+    Alice->>Server: GET /api/keys/bundle/{BobId}
+    Server->>DB: Atomically query 1 unused OPK & mark is_consumed = true
+    Server-->>Alice: Returns { IK_B, SPK_B, OPK_1 }
+
+    Alice->>Alice: Generates Ephemeral Key (EK_A)
+    Alice->>Alice: Computes 4 Diffie-Hellman Shared Secrets:<br/>DH1 = DH(IK_A, SPK_B)<br/>DH2 = DH(EK_A, IK_B)<br/>DH3 = DH(EK_A, SPK_B)<br/>DH4 = DH(EK_A, OPK_1)
+    Alice->>Alice: Derives Master Key SK = KDF(DH1 || DH2 || DH3 || DH4)
+    Alice->>Alice: Initializes Double Ratchet Session
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 8: Simulations -->
+      <section id="simulations" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 8</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">End-to-End Execution Trace Simulations</h2>
+        </div>
+
+        <!-- Simulation Card 1 -->
+        <div class="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h3 class="font-bold text-white text-sm flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-400 text-xs font-mono font-bold">FLOW 1</span>
+              User Registration Trace
+            </h3>
+            <span class="text-xs text-slate-500 font-mono">POST /api/auth/register</span>
+          </div>
+
+          <div class="space-y-2 text-xs">
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">1</span>
+              <div>
+                <strong class="text-white">HTTP Request Received:</strong>
+                <p class="text-slate-400">Kestrel accepts payload <code>{ email: "alice@example.com", fullName: "Alice Smith", password: "Password123!" }</code>.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">2</span>
+              <div>
+                <strong class="text-white">Controller & Service Dispatch:</strong>
+                <p class="text-slate-400"><code>AuthController.Register</code> invokes <code>AuthService.RegisterAsync</code>.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">3</span>
+              <div>
+                <strong class="text-white">SQL Duplicate Email Check:</strong>
+                <div class="p-2 bg-slate-950 rounded font-mono text-[11px] text-slate-300 mt-1 border border-slate-800">
+                  SELECT u.id FROM chatapp.users AS u WHERE u.email = 'alice@example.com' LIMIT 1;
+                </div>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">4</span>
+              <div>
+                <strong class="text-white">BCrypt Password Hashing:</strong>
+                <p class="text-slate-400">BCrypt computes a salted hash with 11 work-factor rounds: <code>$2a$11$e8Z...</code></p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">5</span>
+              <div>
+                <strong class="text-white">SQL User Insert:</strong>
+                <div class="p-2 bg-slate-950 rounded font-mono text-[11px] text-slate-300 mt-1 border border-slate-800">
+                  INSERT INTO chatapp.users (id, email, full_name, password_hash, profile_pic) VALUES (gen_random_uuid(), 'alice@example.com', 'Alice Smith', '$2a$11$...') RETURNING id;
+                </div>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-indigo-400 shrink-0">6</span>
+              <div>
+                <strong class="text-white">JWT Minting & Cookie Attachment:</strong>
+                <p class="text-slate-400"><code>JwtTokenService.GenerateToken</code> mints a 7-day token containing Alice's GUID. Attached via <code>Set-Cookie: jwt=...</code> and returned in JSON response body.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulation Card 2 -->
+        <div class="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h3 class="font-bold text-white text-sm flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-xs font-mono font-bold">FLOW 2</span>
+              Live Online/Offline Presence Tracking Trace
+            </h3>
+            <span class="text-xs text-slate-500 font-mono">WebSocket Handshake</span>
+          </div>
+
+          <div class="space-y-2 text-xs">
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-emerald-400 shrink-0">1</span>
+              <div>
+                <strong class="text-white">WebSocket Upgrade:</strong>
+                <p class="text-slate-400">Bob's client requests <code>ws://localhost:5248/hubs/chat?access_token=&lt;jwt&gt;</code>.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-emerald-400 shrink-0">2</span>
+              <div>
+                <strong class="text-white">Auth Interception:</strong>
+                <p class="text-slate-400"><code>JwtBearerEvents.OnMessageReceived</code> reads query string token and extracts Bob's GUID from claims.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-emerald-400 shrink-0">3</span>
+              <div>
+                <strong class="text-white">Presence Registration:</strong>
+                <p class="text-slate-400"><code>ChatHub.OnConnectedAsync</code> calls <code>_presenceTracker.TrackConnectionAsync(bobId, connId)</code>. Since Bob had 0 connections previously, returns <code>isNewlyOnline = true</code>.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-emerald-400 shrink-0">4</span>
+              <div>
+                <strong class="text-white">Real-Time Broadcast:</strong>
+                <p class="text-slate-400">Emits <code>UpdateOnlineUsers([AliceId, BobId])</code> to all connected clients. Alice's browser immediately flips Bob's status badge to 🟢 Online.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Simulation Card 3 -->
+        <div class="p-6 rounded-2xl bg-slate-900 border border-slate-800 space-y-4 shadow-lg">
+          <div class="flex items-center justify-between border-b border-slate-800 pb-3">
+            <h3 class="font-bold text-white text-sm flex items-center gap-2">
+              <span class="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-400 text-xs font-mono font-bold">FLOW 3</span>
+              Memory-Buffered Profile Picture Upload Trace
+            </h3>
+            <span class="text-xs text-slate-500 font-mono">PUT /api/auth/update-profile</span>
+          </div>
+
+          <div class="space-y-2 text-xs">
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-sky-400 shrink-0">1</span>
+              <div>
+                <strong class="text-white">RAM Buffering (50MB Threshold):</strong>
+                <p class="text-slate-400">Because <code>FormOptions.MemoryBufferThreshold = 50MB</code>, ASP.NET Core buffers the image directly in memory. It never calls <code>CreateTempFile()</code>, eliminating Windows temp-folder permission crashes.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-sky-400 shrink-0">2</span>
+              <div>
+                <strong class="text-white">Cloudinary Direct Stream:</strong>
+                <p class="text-slate-400"><code>CloudinaryService.UploadImageAsync</code> streams the bytes to Cloudinary CDN folder <code>chatapp/</code> and receives an optimized HTTPS URL.</p>
+              </div>
+            </div>
+            <div class="flex items-start gap-3">
+              <span class="w-5 h-5 rounded-full bg-slate-800 flex items-center justify-center font-bold text-sky-400 shrink-0">3</span>
+              <div>
+                <strong class="text-white">Database Update:</strong>
+                <div class="p-2 bg-slate-950 rounded font-mono text-[11px] text-slate-300 mt-1 border border-slate-800">
+                  UPDATE chatapp.users SET profile_pic = 'https://res.cloudinary.com/...', updated_at = CURRENT_TIMESTAMP WHERE id = 'user-guid';
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 9: Hardening -->
+      <section id="hardening" class="space-y-6">
+        <div>
+          <span class="text-indigo-400 font-mono text-xs font-semibold uppercase tracking-wider">Chapter 9</span>
+          <h2 class="text-3xl font-extrabold text-white mt-1">Security, Performance & Production Hardening</h2>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <h4 class="font-bold text-white text-sm">🔒 Password Security</h4>
+            <p class="text-slate-400 leading-relaxed">
+              Passwords are never logged or stored in plaintext. BCrypt with automatic random salting ensures protection against rainbow table attacks and GPU-accelerated hash cracking.
+            </p>
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <h4 class="font-bold text-white text-sm">🌐 CORS & Credentials</h4>
+            <p class="text-slate-400 leading-relaxed">
+              Configured with <code>SetIsOriginAllowed(_ => true)</code> and <code>AllowCredentials()</code> to permit cross-origin cookie exchange and WebSocket upgrades across multiple client hosting ports.
+            </p>
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <h4 class="font-bold text-white text-sm">🛡️ EventLog Provider Disabled</h4>
+            <p class="text-slate-400 leading-relaxed">
+              Filtered out Windows <code>EventLogLoggerProvider</code> on non-admin Windows hosts to prevent secondary application crashes when logging unhandled HTTP errors.
+            </p>
+          </div>
+          <div class="p-5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
+            <h4 class="font-bold text-white text-sm">📈 Redis Scaling Path</h4>
+            <p class="text-slate-400 leading-relaxed">
+              <code>IPresenceTracker</code> is fully abstracted. When deploying multiple backend instances behind a reverse proxy, swap <code>InMemoryPresenceTracker</code> for a Redis-backed implementation with zero controller changes.
+            </p>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+  </div>
+
+  <!-- Footer -->
+  <footer class="border-t border-slate-800/80 bg-slate-900/50 py-8 text-center text-xs text-slate-500">
+    ChatApp .NET 9 Backend Architecture Manual • Built for Production
+  </footer>
+
+</body>
+</html>
