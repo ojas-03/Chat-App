@@ -70,7 +70,7 @@ onMounted(() => void nextTick(toBottom))
     <div v-if="chat.hasOlder" class="mb-2 text-center">
       <button
         type="button"
-        class="rounded-full bg-white px-3 py-1 text-xs text-gray-700 shadow-sm focus-visible:outline-2 focus-visible:outline-emerald-600"
+        class="rounded-full bg-white px-3 py-1 text-xs text-gray-700 shadow-sm focus-visible:outline-2 focus-visible:outline-brand-600"
         :disabled="chat.loadingOlder"
         @click="loadOlder"
       >

@@ -92,7 +92,7 @@ onBeforeUnmount(() => off())
         <label class="mt-5 flex items-center gap-3 text-sm text-gray-900">
           <input
             type="checkbox"
-            class="size-4 accent-emerald-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+            class="size-4 accent-brand-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600"
             :checked="verified"
             @change="toggle"
           />
@@ -102,7 +102,7 @@ onBeforeUnmount(() => off())
       <div class="mt-6 flex justify-end">
         <button
           type="button"
-          class="rounded-md px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+          class="rounded-md px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
           @click="emit('close')"
         >
           Close

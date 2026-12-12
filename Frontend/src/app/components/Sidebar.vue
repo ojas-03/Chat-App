@@ -35,12 +35,12 @@ function pick(user: UserSummary) {
 }
 
 const iconButton =
-  'rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-emerald-600'
+  'rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-brand-600'
 </script>
 
 <template>
   <div class="flex h-full flex-col">
-    <header class="flex items-center gap-3 bg-[#f0f2f5] px-4 py-3">
+    <header class="flex items-center gap-3 bg-surface px-4 py-3">
       <Avatar
         data-testid="own-avatar"
         :name="session.user?.fullName ?? ''"
@@ -65,14 +65,14 @@ const iconButton =
         >
           <button
             type="button"
-            class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
             @click="openProfile"
           >
             Profile
           </button>
           <button
             type="button"
-            class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
             @click="session.signOut()"
           >
             Sign out

@@ -19,7 +19,7 @@ defineEmits<{ open: [partnerId: string] }>()
     <li v-for="c in conversations" :key="c.partnerId">
       <button
         type="button"
-        class="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-emerald-600"
+        class="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-gray-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600"
         :class="{ 'bg-gray-100': c.partnerId === activeId }"
         :aria-current="c.partnerId === activeId ? 'true' : undefined"
         @click="$emit('open', c.partnerId)"

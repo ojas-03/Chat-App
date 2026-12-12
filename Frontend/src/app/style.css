@@ -1,1 +1,24 @@
 @import 'tailwindcss';
+
+/*
+ * Orvyx brand colours, taken from the logo: blue (chat bubble) is the primary colour, orange
+ * (orbit) the accent. Components use these names only, so a re-theme happens here.
+ */
+@theme {
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-500: #3b82f6;
+  --color-brand-600: #2563eb;
+  --color-brand-700: #1d4ed8;
+  --color-brand-800: #1e40af;
+
+  --color-accent-400: #fb923c;
+  --color-accent-500: #f97316;
+  --color-accent-600: #ea580c;
+
+  /* Neutral app surfaces: panels and headers, and the page and chat background. */
+  --color-surface: #f1f5f9;
+  --color-canvas: #f8fafc;
+  --color-ink: #0f172a;
+}

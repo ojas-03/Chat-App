@@ -42,7 +42,7 @@ const initials = computed(() => {
     <span
       v-else
       aria-hidden="true"
-      class="flex size-10 items-center justify-center rounded-full bg-emerald-100 text-sm font-semibold text-emerald-800"
+      class="flex size-10 items-center justify-center rounded-full bg-brand-100 text-sm font-semibold text-brand-800"
     >
       {{ initials }}
     </span>
@@ -50,7 +50,7 @@ const initials = computed(() => {
       v-if="online"
       role="img"
       aria-label="online"
-      class="absolute right-0 bottom-0 size-3 rounded-full border-2 border-white bg-emerald-500"
+      class="absolute right-0 bottom-0 size-3 rounded-full border-2 border-white bg-accent-500"
     />
   </span>
 </template>

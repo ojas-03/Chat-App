@@ -67,11 +67,11 @@ watch(query, (q) => {
           type="search"
           aria-label="Search users"
           placeholder="Search by name or email"
-          class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-emerald-600"
+          class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-brand-600"
         />
         <button
           type="button"
-          class="rounded-md px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+          class="rounded-md px-3 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
           @click="emit('close')"
         >
           Close
@@ -87,7 +87,7 @@ watch(query, (q) => {
         <li v-for="u in results" :key="u.id">
           <button
             type="button"
-            class="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+            class="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
             @click="emit('pick', u)"
           >
             <Avatar :name="u.fullName" :src="u.profilePic" />

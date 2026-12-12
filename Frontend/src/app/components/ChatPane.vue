@@ -45,11 +45,11 @@ onBeforeUnmount(() => off())
 </script>
 
 <template>
-  <section class="flex h-full min-h-0 flex-1 flex-col bg-[#efeae2]">
-    <header class="flex items-center gap-3 bg-[#f0f2f5] px-3 py-2">
+  <section class="flex h-full min-h-0 flex-1 flex-col bg-canvas">
+    <header class="flex items-center gap-3 bg-surface px-3 py-2">
       <button
         type="button"
-        class="rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-emerald-600 md:hidden"
+        class="rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-brand-600 md:hidden"
         @click="chat.closeChat()"
       >
         Back
@@ -60,7 +60,7 @@ onBeforeUnmount(() => off())
           <h2 class="truncate font-semibold text-gray-900">{{ name }}</h2>
           <span
             v-if="verified"
-            class="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800"
+            class="shrink-0 rounded-full bg-brand-100 px-2 py-0.5 text-xs font-medium text-brand-800"
           >
             Verified
           </span>
@@ -72,7 +72,7 @@ onBeforeUnmount(() => off())
       <button
         ref="verifyButton"
         type="button"
-        class="rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-emerald-600"
+        class="rounded-md px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-200 focus-visible:outline-2 focus-visible:outline-brand-600"
         @click="verifyOpen = true"
       >
         Verify

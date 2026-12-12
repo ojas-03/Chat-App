@@ -76,11 +76,11 @@ async function submitImage() {
 onBeforeUnmount(clearImage)
 
 const button =
-  'rounded-md px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600'
+  'rounded-md px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600'
 </script>
 
 <template>
-  <div class="bg-[#f0f2f5] px-3 py-2">
+  <div class="bg-surface px-3 py-2">
     <p v-if="error" role="alert" class="mb-1 text-sm text-red-600">{{ error }}</p>
     <form v-if="image" class="mb-2 flex items-center gap-2" @submit.prevent="submitImage">
       <img
@@ -94,11 +94,11 @@ const button =
         :readonly="sendingImage"
         aria-label="Caption"
         placeholder="Add a caption (optional)"
-        class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-emerald-600"
+        class="min-w-0 flex-1 rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-brand-600"
       />
       <button
         type="submit"
-        :class="[button, 'bg-emerald-600 text-white disabled:opacity-50']"
+        :class="[button, 'bg-brand-600 text-white disabled:opacity-50']"
         :disabled="captionTooLong || sendingImage"
       >
         Send image
@@ -134,12 +134,12 @@ const button =
         rows="1"
         aria-label="Message"
         placeholder="Type a message"
-        class="max-h-32 min-w-0 flex-1 resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-sm [field-sizing:content] focus-visible:outline-2 focus-visible:outline-emerald-600"
+        class="max-h-32 min-w-0 flex-1 resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-sm [field-sizing:content] focus-visible:outline-2 focus-visible:outline-brand-600"
         @keydown="onKeydown"
       />
       <button
         type="submit"
-        :class="[button, 'bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50']"
+        :class="[button, 'bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-50']"
         :disabled="!canSend"
       >
         Send

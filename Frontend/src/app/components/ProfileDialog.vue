@@ -69,7 +69,7 @@ async function save() {
 }
 
 const input =
-  'mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-emerald-600'
+  'mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-brand-600'
 </script>
 
 <template>
@@ -126,7 +126,7 @@ const input =
       <div class="mt-6 flex justify-end gap-2">
         <button
           type="button"
-          class="rounded-md px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-emerald-600"
+          class="rounded-md px-4 py-2 text-sm text-gray-700 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
           @click="emit('close')"
         >
           Cancel
@@ -134,7 +134,7 @@ const input =
         <button
           type="submit"
           :disabled="saving"
-          class="rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 disabled:opacity-60"
+          class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600 disabled:opacity-60"
         >
           {{ saving ? 'Saving…' : 'Save' }}
         </button>

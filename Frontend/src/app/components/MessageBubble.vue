@@ -33,7 +33,7 @@ const statusText = computed(
   <div v-else class="my-0.5 flex" :class="mine ? 'justify-end' : 'justify-start'">
     <div
       class="max-w-[75%] rounded-lg px-3 py-1.5 shadow-sm"
-      :class="mine ? 'bg-[#d9fdd3]' : 'bg-white'"
+      :class="mine ? 'bg-brand-100' : 'bg-white'"
     >
       <template v-if="m.kind === 'image'">
         <img
@@ -63,7 +63,7 @@ const statusText = computed(
         <button
           v-if="m.status === 'failed'"
           type="button"
-          class="rounded px-1 font-medium text-emerald-700 underline focus-visible:outline-2 focus-visible:outline-emerald-600"
+          class="rounded px-1 font-medium text-brand-700 underline focus-visible:outline-2 focus-visible:outline-brand-600"
           @click="$emit('retry', m.localId)"
         >
           Retry
