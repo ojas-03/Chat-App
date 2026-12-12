@@ -78,7 +78,6 @@ Core modules:
 - The server only relays. Each message's `Message.Text` holds a versioned JSON envelope (v1) with the ciphertext and, for the first messages of a session, the X3DH header.
 - Trust on first use: a partner's identity key is pinned when first seen. A change is flagged, and the 60-digit security code can be compared out of band and marked verified.
 - Local data (keys, sessions, history) lives in IndexedDB, sealed with a non-extractable AES-GCM device key. The browser stores that key in the same profile, so this protects the raw database files only as far as the browser protects its own key material (in Chromium, copying the whole profile copies the key too).
-- Full design: `docs/superpowers/specs/2026-12-12-chat-frontend-design.md`.
 
 ## Limits users will notice
 
