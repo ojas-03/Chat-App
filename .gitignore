@@ -1,5 +1,24 @@
-## Visual Studio / VS Code
+## AI assistant / agent files (kept local, not part of the project)
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.superpowers/
+docs/superpowers/
+AGENTS.md
+GEMINI.md
+.gemini/
+.cursor/
+.cursorrules
+.aider*
+.copilot/
+encryption-plan.md
+FUTURE_READY_ARCHITECTURE_SPEC.md
+
+## Editors
 .vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
 *.user
 *.userosscache
 *.suo
@@ -7,35 +26,32 @@
 *.sln.docstates
 *.wsuo
 
-## Build results (.NET / C#)
+## .NET build and test output
 [Bb]in/
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/
-
-## Visual Studio cache / temporary files
+TestResults/
 *.dtbcache*
 *.vsidx
 *.sqlite
 *.bin
 *.cache
 
-## NuGet Packages
+## NuGet packages
 *.nupkg
 packages/
 !packages/build/
 
-## Local runtime & secrets (Keep templates committed, ignore local secrets)
+## Local settings and secrets (templates such as .env.example stay committed)
 appsettings.*.local.json
 appsettings.Production.json
 *.local.json
+.env
+.env.*
+!.env.example
+*.local
 
-## OS generated files
+## OS files
 .DS_Store
 Thumbs.db
-
-## Other files
-encryption-plan.md
-FUTURE_READY_ARCHITECTURE_SPEC.md
-# Frontend local env
-Frontend/.env*.local
