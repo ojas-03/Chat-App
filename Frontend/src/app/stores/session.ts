@@ -43,9 +43,15 @@ export function createSessionStore(deps: SessionDeps) {
     const startError = ref<string | null>(null)
 
     let holdsLock = false
+    let lockPending: Promise<'acquired' | 'busy'> | null = null
     // AuthSession emits `expired` when restore() finds no cookie, and logout is not an expiry:
     // only a session that was restored or signed in may expire.
     let acceptExpiry = false
+    // Bumped whenever a start must be abandoned (newer start, expiry, lock lost, sign-out).
+    // Async steps compare it after each await and back out if it moved.
+    let epoch = 0
+    // Epochs whose in-flight start must wipe the local data once it resolves (sign-out).
+    const wipeEpochs = new Set<number>()
 
     function dropClient(): Promise<void> {
       const c = client.value
@@ -57,6 +63,7 @@ export function createSessionStore(deps: SessionDeps) {
     deps.auth.onExpired(() => {
       if (!acceptExpiry) return
       acceptExpiry = false
+      epoch++
       user.value = null
       status.value = 'signedOut'
       void dropClient()
@@ -64,67 +71,85 @@ export function createSessionStore(deps: SessionDeps) {
 
     async function onLost() {
       holdsLock = false
+      epoch++
       status.value = 'otherTab'
       await dropClient()
     }
 
-    async function startClient(profile: UserProfile) {
+    async function ensureLock(): Promise<boolean> {
+      if (holdsLock) return true
+      lockPending ??= deps.acquireTab(() => void onLost()).finally(() => (lockPending = null))
+      if ((await lockPending) === 'busy') return false
+      holdsLock = true
+      return true
+    }
+
+    async function startClient(profile: UserProfile, gen: number) {
       user.value = profile
       startError.value = null
       status.value = 'settingUpKeys'
       try {
         const c = await deps.startClient(profile)
+        if (gen !== epoch) {
+          // Abandoned while starting: do not leak the client, and honour a sign-out wipe.
+          await (wipeEpochs.delete(gen) ? c.signOutAndWipe() : c.stop()).catch(() => {})
+          return
+        }
         c.on('staleDevice', () => {
           status.value = 'staleDevice'
         })
         client.value = c
         status.value = 'ready'
       } catch (e) {
+        if (gen !== epoch) return
         startError.value = e instanceof Error ? e.message : 'Could not start ChatApp'
         status.value = 'loading'
       }
     }
 
     async function bootstrap() {
+      const gen = ++epoch
       status.value = 'loading'
       startError.value = null
-      if (!holdsLock) {
-        if ((await deps.acquireTab(() => void onLost())) === 'busy') {
-          status.value = 'otherTab'
-          return
-        }
-        holdsLock = true
-      }
       let profile: UserProfile | null
       try {
+        if (!(await ensureLock())) {
+          if (gen === epoch) status.value = 'otherTab'
+          return
+        }
+        if (gen !== epoch) return
         profile = await deps.auth.restore()
       } catch (e) {
+        if (gen !== epoch) return
         startError.value = e instanceof Error ? e.message : 'Could not reach the server'
         return
       }
+      if (gen !== epoch) return
       if (!profile) {
         user.value = null
         status.value = 'signedOut'
         return
       }
       acceptExpiry = true
-      await startClient(profile)
+      await startClient(profile, gen)
     }
 
     async function signIn(email: string, password: string) {
       const profile = await deps.auth.login(email, password)
       acceptExpiry = true
-      await startClient(profile)
+      await startClient(profile, ++epoch)
     }
 
     async function register(email: string, fullName: string, password: string) {
       const profile = await deps.auth.register(email, fullName, password)
       acceptExpiry = true
-      await startClient(profile)
+      await startClient(profile, ++epoch)
     }
 
     async function signOut() {
       acceptExpiry = false
+      wipeEpochs.add(epoch)
+      epoch++
       const c = client.value
       client.value = null
       if (c) await c.signOutAndWipe()
@@ -136,7 +161,12 @@ export function createSessionStore(deps: SessionDeps) {
 
     async function useHere() {
       status.value = 'loading'
-      await deps.acquireTab(() => void onLost(), true)
+      try {
+        await deps.acquireTab(() => void onLost(), true)
+      } catch (e) {
+        startError.value = e instanceof Error ? e.message : 'Could not take over this window'
+        return
+      }
       holdsLock = true
       await bootstrap()
     }

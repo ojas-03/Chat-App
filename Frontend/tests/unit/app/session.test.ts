@@ -73,3 +73,104 @@ describe('session store', () => {
     expect(client.stop).not.toHaveBeenCalled()
   })
 })
+
+describe('session store races', () => {
+  function raceSetup() {
+    const client = {
+      stop: vi.fn<() => Promise<void>>(async () => {}),
+      signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+      on: vi.fn<() => () => void>(() => () => {}),
+    }
+    let expire = () => {}
+    let lost = () => {}
+    const starts: ((c: ChatClient) => void)[] = []
+    const acquireTab = vi.fn<SessionDeps['acquireTab']>(async (onLost) => {
+      lost = onLost
+      return 'acquired'
+    })
+    const deps: SessionDeps = {
+      auth: {
+        login: vi.fn<() => Promise<UserProfile>>(async () => profile),
+        register: vi.fn<() => Promise<UserProfile>>(async () => profile),
+        restore: vi.fn<() => Promise<UserProfile | null>>(async () => profile),
+        logout: vi.fn<() => Promise<void>>(async () => {}),
+        onExpired: (fn) => {
+          expire = fn
+          return () => {}
+        },
+      },
+      acquireTab,
+      startClient: () => new Promise<ChatClient>((resolve) => starts.push(resolve)),
+    }
+    setActivePinia(createPinia())
+    const store = createSessionStore(deps)()
+    const finish = (i = starts.length - 1) => starts[i]!(client as unknown as ChatClient)
+    return {
+      store,
+      client,
+      deps,
+      acquireTab,
+      finish,
+      starts,
+      expire: () => expire(),
+      lost: () => lost(),
+    }
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('expiry during start leaves signedOut and stops the started client', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    expect(t.store.status).toBe('settingUpKeys')
+    t.expire()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('signedOut')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.store.client).toBeNull()
+  })
+
+  it('losing the tab lock during start leaves otherTab and stops the client', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    t.lost()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('otherTab')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+  })
+
+  it('sign-out during start wipes the client once it resolves', async () => {
+    const t = raceSetup()
+    const p = t.store.bootstrap()
+    await settle()
+    await t.store.signOut()
+    t.finish()
+    await p
+    expect(t.store.status).toBe('signedOut')
+    expect(t.client.signOutAndWipe).toHaveBeenCalledOnce()
+    expect(t.client.stop).not.toHaveBeenCalled()
+  })
+
+  it('overlapping bootstraps keep only one client running', async () => {
+    const t = raceSetup()
+    const first = t.store.bootstrap()
+    const second = t.store.bootstrap()
+    await settle()
+    expect(t.starts).toHaveLength(1)
+    t.finish(0)
+    await Promise.all([first, second])
+    expect(t.store.status).toBe('ready')
+    expect(t.client.stop).not.toHaveBeenCalled()
+    expect(t.acquireTab).toHaveBeenCalledOnce()
+  })
+
+  it('a failing useHere takeover shows an error instead of staying in loading', async () => {
+    const t = raceSetup()
+    t.acquireTab.mockRejectedValueOnce(new Error('locks unavailable'))
+    await t.store.useHere()
+    expect(t.store.startError).toBe('locks unavailable')
+  })
+})

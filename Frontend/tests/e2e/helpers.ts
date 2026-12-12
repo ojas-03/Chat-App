@@ -6,7 +6,10 @@ export const PASSWORD = 'Str0ng-Passw0rd!'
 
 /** Runs one query against the e2e database. The connection string is never logged. */
 export async function dbQuery(sql: string, params: unknown[] = []) {
-  const client = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL })
+  const connectionString = process.env.E2E_DATABASE_URL
+  // Without this pg would silently fall back to PGHOST/PGDATABASE and hit an unintended database.
+  if (!connectionString) throw new Error('E2E_DATABASE_URL is not set')
+  const client = new pg.Client({ connectionString })
   await client.connect()
   try {
     return await client.query(sql, params)
