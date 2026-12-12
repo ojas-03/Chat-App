@@ -54,27 +54,134 @@ test('sync after 120 offline messages decrypts all, oldest first', async () => {
   expect(await back.stores.sync.get(alice.user.id)).toBe(world.backend.messages.at(-1)!.createdAt)
 })
 
-test('sync stops at the first known message', async () => {
+const listsBy = (userId: string) =>
+  world.backend.messageLists.filter((l) => l.userId === userId).length
+
+/** Resolves when `client` stores a message with this body. */
+const stored = (client: ChatClient, body: string) =>
+  new Promise<void>((resolve) => {
+    const off = client.on('messageAdded', (m) => {
+      if (m.body !== body) return
+      off()
+      resolve()
+    })
+  })
+
+/** Holds every client's conversation list (so its sync) until the returned function is called. */
+function holdSync(): () => void {
+  let release!: () => void
+  world.backend.conversationsGate = new Promise<void>((r) => (release = r))
+  return () => {
+    world.backend.conversationsGate = null
+    release()
+  }
+}
+
+test('sync stops at the conversation marker', async () => {
   const alice = await world.start('alice')
   const bob = await world.start('bob')
   const bobId = bob.user.id
   await send(alice, bobId, range(60, 'live'))
-  expect(await chat(bob, alice.user.id)).toHaveLength(60)
+  await bob.sync() // sets the marker
   await world.stop(bob)
   await send(alice, bobId, range(3, 'away'))
 
   const receive = vi.spyOn(MessagePipeline.prototype, 'receive')
+  const lists = listsBy(bobId)
   const back = await world.start('bob')
   await world.settle()
 
-  // One page (newest 50) holds the 3 new ones and a known id, so the older page is never fetched.
-  expect(world.backend.messageLists.filter((l) => l.userId === bobId)).toHaveLength(1)
+  // The newest page reaches past the marker, so the older page is never fetched.
+  expect(listsBy(bobId) - lists).toBe(1)
   expect(receive.mock.calls.map((c) => c[0].text)).toEqual(
     world.backend.messages.slice(-3).map((m) => m.text),
   )
   expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual([
     ...range(60, 'live'),
     ...range(3, 'away'),
+  ])
+})
+
+test('a second sync with nothing new does not page past the marker', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await send(alice, bobId, range(60, 'live'))
+
+  let lists = listsBy(bobId)
+  await bob.sync()
+  expect(listsBy(bobId) - lists).toBe(2) // no marker yet: down to the cutoff
+
+  lists = listsBy(bobId)
+  await bob.sync()
+  expect(listsBy(bobId) - lists).toBe(0)
+
+  // One message that was never pushed: a single page reaches the marker.
+  world.clock += 1000
+  const envelope = await alice.sessions.encrypt(bobId, { type: 'text', body: 'missed' })
+  world.backend.store(alice.user.id, bobId, envelope, null)
+  lists = listsBy(bobId)
+  await bob.sync()
+  expect(listsBy(bobId) - lists).toBe(1)
+  expect((await chat(bob, alice.user.id)).at(-1)!.body).toBe('missed')
+})
+
+test.each(['live message from the partner', 'reply sent by this device'])(
+  'offline messages are not lost when a %s is stored before sync reaches the chat',
+  async (kind) => {
+    const alice = await world.start('alice')
+    const bob = await world.start('bob')
+    const aliceId = alice.user.id
+    const bobId = bob.user.id
+    await send(alice, bobId, ['early'])
+    await bob.sync() // a marker below the offline messages
+    await world.stop(bob)
+    await send(alice, bobId, range(3, 'away'))
+
+    const release = holdSync()
+    const back = await world.start('bob')
+    const reply = kind === 'reply sent by this device'
+    const newest = reply ? 'reply' : 'now'
+    const arrived = stored(back, newest)
+    world.clock += 1000
+    if (reply) await back.pipeline.sendText(aliceId, newest)
+    else await alice.pipeline.sendText(bobId, newest)
+    await arrived
+    // Stored with its server id while the sync is still held.
+    expect((await chat(back, aliceId)).map((m) => [m.body, m.serverId !== undefined])).toEqual([
+      ['early', true],
+      [newest, true],
+    ])
+    release()
+    await world.settle()
+
+    const atBob = await chat(back, aliceId)
+    expect(atBob.map((m) => m.body)).toEqual(['early', ...range(3, 'away'), newest])
+    expect(atBob.every((m) => m.kind === 'text')).toBe(true)
+  },
+)
+
+test('with no marker, sync pages down to the cutoff past an already known newer message', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  const bobId = bob.user.id
+  await world.stop(bob)
+  await send(alice, bobId, range(60, 'away'))
+
+  const release = holdSync()
+  const back = await world.start('bob')
+  const arrived = stored(back, 'now')
+  world.clock += 1000
+  await alice.pipeline.sendText(bobId, 'now')
+  await arrived
+  const lists = listsBy(bobId)
+  release()
+  await world.settle()
+
+  expect(listsBy(bobId) - lists).toBe(2)
+  expect((await chat(back, alice.user.id)).map((m) => m.body)).toEqual([
+    ...range(60, 'away'),
+    'now',
   ])
 })
 

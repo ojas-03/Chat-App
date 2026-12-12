@@ -42,6 +42,8 @@ export class FakeBackend {
   readonly failMessageLists = new Set<string>()
   /** Hub `SendMessage`: `ReceiveMessage` echo before the result (as the backend) or after it. */
   echo: 'first' | 'last' = 'first'
+  /** While set, `GET /api/conversations` waits for it. */
+  conversationsGate: Promise<void> | null = null
 
   private readonly connected = new Set<FakeHub>()
   private readonly pending = new Set<Promise<void>>()
@@ -64,7 +66,12 @@ export class FakeBackend {
           return { ...u }
         },
       },
-      conversations: { list: async (cursor, limit) => this.conversations(userId, cursor, limit) },
+      conversations: {
+        list: async (cursor, limit) => {
+          await this.conversationsGate
+          return this.conversations(userId, cursor, limit)
+        },
+      },
       messages: {
         list: async (partnerId, cursor, limit) => this.page(userId, partnerId, cursor, limit),
         send: async (receiverId, msg) => this.sendRest(userId, receiverId, msg),

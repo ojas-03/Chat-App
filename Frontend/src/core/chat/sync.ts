@@ -17,10 +17,12 @@ export type SyncDeps = {
 
 /**
  * Fetches what arrived while this device was away: every conversation whose last activity
- * differs from its sync marker is paged newest first down to the first known message (or the key
- * creation cutoff), then received oldest first, as the ratchet needs. Conversations run one at a
- * time; one that fails keeps its marker and is retried by the next sync. Rejects only if the
- * conversation list cannot be loaded. Returns the conversations.
+ * differs from its sync marker is paged newest first down to the marker (or, without one, the key
+ * creation cutoff), then received oldest first, as the ratchet needs. Known messages above the
+ * marker are skipped, not a stopping point: a live message stored before sync reaches the
+ * conversation must not hide older ones. Conversations run one at a time; one that fails keeps
+ * its marker and is retried by the next sync. Rejects only if the conversation list cannot be
+ * loaded. Returns the conversations.
  */
 export async function syncAll(deps: SyncDeps): Promise<ConversationDto[]> {
   const conversations = await loadConversations(deps)
@@ -28,9 +30,10 @@ export async function syncAll(deps: SyncDeps): Promise<ConversationDto[]> {
     const partnerId = c.user.id
     // lastMessageAt only grows, so any change means newer messages. Comparing the exact string
     // keeps the server's sub-millisecond precision.
-    if ((await deps.stores.sync.get(partnerId)) === c.lastMessageAt) continue
+    const marker = await deps.stores.sync.get(partnerId)
+    if (marker === c.lastMessageAt) continue
     try {
-      for (const m of await collectNew(deps, partnerId)) await deps.pipeline.receive(m)
+      for (const m of await collectNew(deps, partnerId, marker)) await deps.pipeline.receive(m)
       await deps.stores.sync.set(partnerId, c.lastMessageAt)
     } catch {
       // Marker unchanged: this conversation is fetched again next time.
@@ -50,16 +53,23 @@ async function loadConversations(deps: SyncDeps): Promise<ConversationDto[]> {
   return all
 }
 
-/** Unknown messages newer than the cutoff, oldest first. */
-async function collectNew(deps: SyncDeps, partnerId: string): Promise<MessageDto[]> {
+/** Unknown messages from the marker (inclusive, for ties) and the cutoff on, oldest first. */
+async function collectNew(
+  deps: SyncDeps,
+  partnerId: string,
+  marker: string | undefined,
+): Promise<MessageDto[]> {
+  const floor = Math.max(
+    deps.pipeline.cutoff,
+    marker === undefined ? -Infinity : Date.parse(marker),
+  )
   const found: MessageDto[] = []
   let cursor: string | undefined
   do {
     const page = await deps.api.messages.list(partnerId, cursor, MESSAGE_PAGE)
     for (const m of page.items) {
-      if (Date.parse(m.createdAt) < deps.pipeline.cutoff) return found.reverse()
-      if (await deps.stores.messages.getByServerId(m.id)) return found.reverse()
-      found.push(m)
+      if (Date.parse(m.createdAt) < floor) return found.reverse()
+      if (!(await deps.stores.messages.getByServerId(m.id))) found.push(m)
     }
     cursor = page.nextCursor ?? undefined
   } while (cursor)
