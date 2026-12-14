@@ -146,9 +146,10 @@ describe('messages', () => {
     expect(m.envelope).toBe('env')
   })
 
-  test('findPendingByEnvelope matches only own pending/failed messages in the conversation', async () => {
+  test('findPendingByEnvelope matches only own pending/failed/waiting messages in the conversation', async () => {
     await stores.messages.add(msg({ localId: 'p', envelope: 'E', status: 'sending' }))
     await stores.messages.add(msg({ localId: 'f', envelope: 'F', status: 'failed' }))
+    await stores.messages.add(msg({ localId: 'w', envelope: 'W', status: 'waiting' }))
     await stores.messages.add(msg({ localId: 's', envelope: 'S', status: 'sent' }))
     await stores.messages.add(
       msg({ localId: 'in', envelope: 'I', direction: 'in', status: 'received' }),
@@ -156,6 +157,7 @@ describe('messages', () => {
     await stores.messages.add(msg({ localId: 'x', envelope: 'X', conversationId: 'c2' }))
     expect((await stores.messages.findPendingByEnvelope('c1', 'E'))?.localId).toBe('p')
     expect((await stores.messages.findPendingByEnvelope('c1', 'F'))?.localId).toBe('f')
+    expect((await stores.messages.findPendingByEnvelope('c1', 'W'))?.localId).toBe('w')
     expect(await stores.messages.findPendingByEnvelope('c1', 'S')).toBeUndefined()
     expect(await stores.messages.findPendingByEnvelope('c1', 'I')).toBeUndefined()
     expect(await stores.messages.findPendingByEnvelope('c1', 'X')).toBeUndefined()

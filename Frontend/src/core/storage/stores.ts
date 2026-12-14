@@ -263,7 +263,8 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
       const rows = await db.messages
         .where('[conversationId+direction]')
         .equals([conversationId, 'out'])
-        .filter((r) => r.status === 'sending' || r.status === 'failed')
+        // A waiting row carries an envelope while its resend's outcome is unknown.
+        .filter((r) => r.status === 'sending' || r.status === 'failed' || r.status === 'waiting')
         .toArray()
       for (const row of rows) {
         const m = await fromRow(row)

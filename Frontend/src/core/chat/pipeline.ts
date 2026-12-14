@@ -382,8 +382,10 @@ export class MessagePipeline {
   private async retryWaitingOnce(partnerId: string): Promise<void> {
     const rows = await this.deps.stores.messages.waiting(partnerId)
     if (rows.length === 0) return
-    // The current session (if any) is for the identity that rejected them.
-    await this.deps.sessions.restartSession(partnerId)
+    // A stored envelope is a resend whose outcome is unknown (offline, lost result): it is sent
+    // again as it is, in the session that made it. Otherwise the current session (if any) is for
+    // the identity that rejected them.
+    if (rows[0]!.envelope === undefined) await this.deps.sessions.restartSession(partnerId)
     for (const row of rows) {
       const sent = await this.locked(partnerId, () => this.sendWaiting(row.localId))
       if (!sent) return
@@ -391,23 +393,26 @@ export class MessagePipeline {
   }
 
   /**
-   * Call inside the conversation lock (the echo then finds the stored id). False when the message
-   * could not be sent and still waits.
+   * Call inside the conversation lock (the echo then finds the stored envelope or id). The new
+   * envelope is stored with the session before it is sent, so an echo or sync can match it if the
+   * result is lost. False when the message could not be sent and still waits.
    */
   private async sendWaiting(localId: string): Promise<boolean> {
-    const current = await this.deps.stores.messages.get(localId)
-    if (current?.status !== 'waiting') return true
+    const found = await this.deps.stores.messages.get(localId)
+    if (found?.status !== 'waiting') return true
+    let current: StoredMessage = found
     const { conversationId: partnerId, body, imageUrl, createdAt } = current
-    let envelope: string | undefined
     let dto: MessageDto
     try {
-      if (body !== undefined) {
-        envelope = await this.deps.sessions.encrypt(partnerId, {
-          type: 'text',
-          body,
-          sentAt: createdAt,
+      if (current.envelope === undefined && body !== undefined) {
+        const payload: Payload = { type: 'text', body, sentAt: createdAt }
+        await this.deps.sessions.encrypt(partnerId, payload, async (writes, e) => {
+          const next = { ...current, envelope: e.envelope }
+          await this.commitWith(writes, next)
+          current = next
         })
       }
+      const { envelope } = current
       if (imageUrl !== undefined) {
         dto = await this.transmit(partnerId, { text: envelope, imageUrl })
       } else if (envelope !== undefined) {
@@ -415,12 +420,16 @@ export class MessagePipeline {
       } else {
         return true // nothing to send
       }
-    } catch {
-      // Keys still retired, no bundle yet, offline: the next trigger tries again.
+    } catch (e) {
+      // Refused for the partner's keys: the envelope is for keys they no longer have, so the
+      // next run starts a new session. Offline or no bundle yet: the next trigger tries again.
+      if (e instanceof RecipientKeysChangedError && current.envelope !== undefined) {
+        await this.deps.stores.messages.update(localId, { envelope: undefined })
+      }
       return false
     }
     // createdAt stays: the message keeps its place at both ends.
-    await this.patch(current, { serverId: dto.id, status: 'sent', envelope })
+    await this.patch(current, { serverId: dto.id, status: 'sent' })
     return true
   }
 
@@ -429,6 +438,10 @@ export class MessagePipeline {
     if (dto.text !== null) {
       const pending = await this.deps.stores.messages.findPendingByEnvelope(partnerId, dto.text)
       if (pending) {
+        // A resent waiting message keeps its original time, as when its result arrives.
+        if (pending.status === 'waiting') {
+          return this.patch(pending, { serverId: dto.id, status: 'sent' })
+        }
         return this.patch(pending, { serverId: dto.id, status: 'sent', createdAt: dto.createdAt })
       }
     }

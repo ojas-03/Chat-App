@@ -894,6 +894,81 @@ describe('waiting sends', () => {
     expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello', 'one', 'two'])
   })
 
+  test('a resend whose result is lost is matched by its echo and not sent twice', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    world.clock += 1000
+    const waiting = await alice.pipeline.sendText(bobId, 'one')
+    restore()
+    world.clock += 60_000
+
+    // The server stores it and echoes it, but the result never comes back.
+    const hub = world.hubs.get(alice.user.id)!
+    const real = hub.sendMessage.bind(hub)
+    vi.spyOn(hub, 'sendMessage').mockImplementationOnce(async (...args) => {
+      await real(...args)
+      throw new Error('Connection lost')
+    })
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+
+    const server = lastServerMessage()
+    expect(await alice.stores.messages.get(waiting.localId)).toMatchObject({
+      status: 'sent',
+      serverId: server.id,
+      createdAt: waiting.createdAt,
+      envelope: server.text,
+    })
+    // Nothing left to send, and no extra row for the echo.
+    await alice.pipeline.retryWaiting(bobId)
+    await alice.sync()
+    await world.settle()
+    expect(world.backend.messages.filter((m) => m.senderId === alice.user.id)).toHaveLength(2)
+    expect((await chat(alice, bobId)).map((m) => [m.kind, m.body])).toEqual([
+      ['text', 'hello'],
+      ['text', 'one'],
+    ])
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello', 'one'])
+  })
+
+  test('after an offline failure the retry re-sends the same envelope', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    const rows: StoredMessage[] = []
+    for (const body of ['one', 'two']) {
+      world.clock += 1000
+      rows.push(await alice.pipeline.sendText(bobId, body))
+    }
+    restore()
+
+    world.backend.failHubSends = 1
+    await alice.pipeline.retryWaiting(bobId)
+    const first = (await alice.stores.messages.get(rows[0]!.localId))!
+    expect(first.status).toBe('waiting')
+    expect(first.envelope).toBeDefined()
+    expect(await statusOf(alice, rows)).toEqual(['waiting', 'waiting'])
+
+    const restart = vi.spyOn(alice.sessions, 'restartSession')
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+
+    expect(restart).not.toHaveBeenCalled()
+    expect(await statusOf(alice, rows)).toEqual(['sent', 'sent'])
+    const sentOne = (await alice.stores.messages.get(rows[0]!.localId))!
+    expect(world.backend.messages.find((m) => m.id === sentOne.serverId)!.text).toBe(first.envelope)
+    expect((await chat(bob, alice.user.id)).map((m) => [m.body, m.createdAt])).toEqual([
+      ['hello', expect.any(String)],
+      ['one', rows[0]!.createdAt],
+      ['two', rows[1]!.createdAt],
+    ])
+  })
+
   test('a captioned image waits with its URL', async () => {
     const [alice, bob] = await pair()
     const bobId = bob.user.id
