@@ -45,12 +45,15 @@ public static class RateLimitingExtensions
 
                 options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(http =>
                     http.Request.Path.StartsWithSegments(ChatHub.Route) || http.Request.Path.StartsWithSegments("/health")
+                    || http.Request.Path.StartsWithSegments(ResendRequestsPath) // governed by its own policy
                         ? RateLimitPartition.GetNoLimiter("unlimited")
                         : FixedWindow($"global:{ClientKey(http)}", limits.GlobalPermitLimit, limits.Window));
             });
 
         return services;
     }
+
+    private const string ResendRequestsPath = "/api/messages/resend-requests";
 
     private static RateLimitPartition<string> FixedWindow(string key, int permitLimit, TimeSpan window) =>
         RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions

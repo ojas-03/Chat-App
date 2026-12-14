@@ -146,7 +146,7 @@ string for WebSockets).
 
 ### Rate limits (per window, default 1 minute)
 
-Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Resend requests: 600 per user. Everything else: 300 per user (or IP).
+Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Resend requests: 600 per user (a separate budget, exempt from the global limit). Everything else: 300 per user (or IP).
 Exceeding returns 429 with `Retry-After`. Configure under `RateLimiting`.
 
 ## Known limits before multi-instance deployment

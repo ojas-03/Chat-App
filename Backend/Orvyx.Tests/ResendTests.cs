@@ -4,6 +4,8 @@ using System.Text.Json;
 using Orvyx.Data;
 using Orvyx.Models.DTOs;
 using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using static Orvyx.Tests.TestApi;
@@ -162,6 +164,23 @@ public sealed class ResendTests(OrvyxFactory factory)
         var body = await response.Content.ReadFromJsonAsync<ResendRequestsResponse>(Ct);
         Assert.Empty(body!.ToFulfil);
         Assert.Empty(body.Unavailable);
+    }
+
+    [Fact]
+    public async Task Resend_requests_are_not_counted_against_the_global_rate_limit()
+    {
+        var user = await factory.RegisterAsync();
+        using var limited = factory.WithWebHostBuilder(b => b.ConfigureAppConfiguration(c => c.AddInMemoryCollection(new Dictionary<string, string?> { ["RateLimiting:GlobalPermitLimit"] = "3" })));
+        using var client = limited.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", user.AccessToken);
+
+        for (var i = 0; i < 10; i++)
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync(Route, Ct)).StatusCode);
+
+        // The shared budget is still intact: three ordinary calls pass, the fourth is limited.
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/conversations", Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await client.GetAsync("/api/conversations", Ct)).StatusCode);
     }
 
     private async Task<Guid> InsertMessageAsync(Guid senderId, Guid receiverId, string text)
