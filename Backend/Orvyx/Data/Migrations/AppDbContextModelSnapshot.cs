@@ -346,6 +346,40 @@ namespace Orvyx.Data.Migrations
                     b.ToTable("refresh_tokens", "orvyx");
                 });
 
+            modelBuilder.Entity("Orvyx.Models.Entities.ResendRequest", b =>
+                {
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("message_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("RequesterId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("requester_id");
+
+                    b.Property<Guid>("SenderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("sender_id");
+
+                    b.Property<DateTime?>("UnavailableAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("unavailable_at");
+
+                    b.HasKey("MessageId")
+                        .HasName("pk_resend_requests");
+
+                    b.HasIndex("RequesterId")
+                        .HasDatabaseName("ix_resend_requests_requester_id");
+
+                    b.HasIndex("SenderId", "UnavailableAt")
+                        .HasDatabaseName("ix_resend_requests_sender_id_unavailable_at");
+
+                    b.ToTable("resend_requests", "orvyx");
+                });
+
             modelBuilder.Entity("Orvyx.Models.Entities.User", b =>
                 {
                     b.Property<Guid>("Id")
@@ -505,6 +539,36 @@ namespace Orvyx.Data.Migrations
                         .HasConstraintName("fk_refresh_tokens_users_user_id");
 
                     b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Orvyx.Models.Entities.ResendRequest", b =>
+                {
+                    b.HasOne("Orvyx.Models.Entities.Message", "Message")
+                        .WithOne()
+                        .HasForeignKey("Orvyx.Models.Entities.ResendRequest", "MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_resend_requests_messages_message_id");
+
+                    b.HasOne("Orvyx.Models.Entities.User", "Requester")
+                        .WithMany()
+                        .HasForeignKey("RequesterId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_resend_requests_users_requester_id");
+
+                    b.HasOne("Orvyx.Models.Entities.User", "Sender")
+                        .WithMany()
+                        .HasForeignKey("SenderId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_resend_requests_users_sender_id");
+
+                    b.Navigation("Message");
+
+                    b.Navigation("Requester");
+
+                    b.Navigation("Sender");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.CallSession", b =>

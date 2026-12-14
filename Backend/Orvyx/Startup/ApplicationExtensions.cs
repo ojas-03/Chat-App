@@ -21,6 +21,7 @@ public static class ApplicationExtensions
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IMessageService, MessageService>();
         services.AddScoped<IKeyService, KeyService>();
+        services.AddScoped<IResendService, ResendService>();
         services.AddSingleton<ITokenService, JwtTokenService>();
         services.AddSingleton<IPasswordHasher, BCryptPasswordHasher>();
         services.AddSingleton<IImageStorage, CloudinaryImageStorage>();

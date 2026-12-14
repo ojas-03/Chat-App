@@ -12,6 +12,7 @@ public static class RateLimitPolicies
 {
     public const string Auth = "auth";
     public const string PrekeyFetch = "prekey-fetch";
+    public const string Resend = "resend";
 }
 
 public static class RateLimitingExtensions
@@ -38,6 +39,9 @@ public static class RateLimitingExtensions
 
                 options.AddPolicy(RateLimitPolicies.PrekeyFetch, http =>
                     FixedWindow($"prekey:{ClientKey(http)}", limits.PrekeyFetchPermitLimit, limits.Window));
+
+                options.AddPolicy(RateLimitPolicies.Resend, http =>
+                    FixedWindow($"resend:{ClientKey(http)}", limits.ResendPermitLimit, limits.Window));
 
                 options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(http =>
                     http.Request.Path.StartsWithSegments(ChatHub.Route) || http.Request.Path.StartsWithSegments("/health")

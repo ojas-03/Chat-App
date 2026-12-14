@@ -24,5 +24,15 @@ public static class ValidationLimits
     public const int SearchQueryMinLength = 2;
     public const int SearchQueryMaxLength = 100;
     public const int MaxPageSize = 100;
+
+    /// <summary>Message ids in one resend-request batch.</summary>
+    public const int MaxResendBatchSize = 100;
+
+    /// <summary>Open resend requests one user may have at a time.</summary>
+    public const int MaxOpenResendRequests = 500;
+
+    /// <summary>Resend requests expire this long after they are sent.</summary>
+    public static readonly TimeSpan ResendRequestLifetime = TimeSpan.FromDays(30);
+
     public const int MaxPresenceQuerySize = 200;
 }
