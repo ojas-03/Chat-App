@@ -10,6 +10,9 @@ public sealed class AppDbContext(DbContextOptions<AppDbContext> options) : DbCon
 
     public DbSet<User> Users => Set<User>();
     public DbSet<Message> Messages => Set<Message>();
+    public DbSet<ResendRequest> ResendRequests => Set<ResendRequest>();
+    public DbSet<Backup> Backups => Set<Backup>();
+    public DbSet<BackupRecord> BackupRecords => Set<BackupRecord>();
     public DbSet<RefreshToken> RefreshTokens => Set<RefreshToken>();
     public DbSet<PrekeyBundle> PrekeyBundles => Set<PrekeyBundle>();
     public DbSet<OneTimePrekey> OneTimePrekeys => Set<OneTimePrekey>();

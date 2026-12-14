@@ -14,6 +14,7 @@
     { "key": "bobToken", "value": "" },
     { "key": "aliceId", "value": "" },
     { "key": "bobId", "value": "" },
+    { "key": "messageId", "value": "" },
     { "key": "cursor", "value": "" }
   ],
   "item": [
@@ -242,6 +243,103 @@
               "path": ["api", "conversations"],
               "query": [{ "key": "limit", "value": "20" }]
             }
+          }
+        },
+        {
+          "name": "Request resend (Bob asks Alice)",
+          "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+            "pm.test('204 No Content', () => pm.response.to.have.status(204));"
+          ] } }],
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{bobToken}}", "type": "string" }] },
+            "description": "1-100 ids of messages Bob received. 400 if any is not his; 409 too-many-resend-requests above 500 open requests.",
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"messageIds\": [\"{{messageId}}\"]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/messages/resend-requests", "host": ["{{baseUrl}}"], "path": ["api", "messages", "resend-requests"] }
+          }
+        },
+        {
+          "name": "List resend requests (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "toFulfil: requests to answer as sender. unavailable: the caller's own requests marked unavailable or older than 30 days.",
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/messages/resend-requests", "host": ["{{baseUrl}}"], "path": ["api", "messages", "resend-requests"] }
+          }
+        },
+        {
+          "name": "Mark resend request unavailable (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "method": "POST",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/messages/resend-requests/{{messageId}}/unavailable", "host": ["{{baseUrl}}"], "path": ["api", "messages", "resend-requests", "{{messageId}}", "unavailable"] }
+          }
+        },
+        {
+          "name": "Delete resend request (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "Allowed for the sender and the requester; 404 for anyone else.",
+            "method": "DELETE",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/messages/resend-requests/{{messageId}}", "host": ["{{baseUrl}}"], "path": ["api", "messages", "resend-requests", "{{messageId}}"] }
+          }
+        },
+        {
+          "name": "Backup: get status (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "200 {keyCheck, recordCount}, or 404 when no backup exists.",
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
+          }
+        },
+        {
+          "name": "Backup: create or reset (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "keyCheck is 16 bytes, base64url without padding. Replaces the key check and deletes every record.",
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"keyCheck\": \"AAAAAAAAAAAAAAAAAAAAAA\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
+          }
+        },
+        {
+          "name": "Backup: upload records (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "1-100 base64url records, each 28 bytes to 16 KiB decoded. 404 without a backup.",
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"records\": [\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/backup/records", "host": ["{{baseUrl}}"], "path": ["api", "backup", "records"] }
+          }
+        },
+        {
+          "name": "Backup: list records (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "Ascending by id. Pass nextAfter back as after until it is null.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/backup/records?after=0&limit=500", "host": ["{{baseUrl}}"], "path": ["api", "backup", "records"],
+              "query": [{ "key": "after", "value": "0" }, { "key": "limit", "value": "500" }]
+            }
+          }
+        },
+        {
+          "name": "Backup: delete (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "method": "DELETE",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
           }
         }
       ]

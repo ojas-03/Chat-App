@@ -37,6 +37,8 @@ public sealed class OrvyxFactory : WebApplicationFactory<Program>, IAsyncLifetim
             ["Cloudinary:CloudName"] = "demo",
             ["RateLimiting:AuthPermitLimit"] = "100000",
             ["RateLimiting:PrekeyFetchPermitLimit"] = "100000",
+            ["RateLimiting:ResendPermitLimit"] = "100000",
+            ["RateLimiting:BackupPermitLimit"] = "100000",
             ["RateLimiting:GlobalPermitLimit"] = "100000",
             // Quiet test output: app info logs, and body-size warnings that only TestServer emits.
             ["Logging:LogLevel:Orvyx"] = "Warning",

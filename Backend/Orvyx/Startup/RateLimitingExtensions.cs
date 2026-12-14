@@ -12,6 +12,8 @@ public static class RateLimitPolicies
 {
     public const string Auth = "auth";
     public const string PrekeyFetch = "prekey-fetch";
+    public const string Resend = "resend";
+    public const string Backup = "backup";
 }
 
 public static class RateLimitingExtensions
@@ -39,14 +41,25 @@ public static class RateLimitingExtensions
                 options.AddPolicy(RateLimitPolicies.PrekeyFetch, http =>
                     FixedWindow($"prekey:{ClientKey(http)}", limits.PrekeyFetchPermitLimit, limits.Window));
 
+                options.AddPolicy(RateLimitPolicies.Resend, http =>
+                    FixedWindow($"resend:{ClientKey(http)}", limits.ResendPermitLimit, limits.Window));
+
+                options.AddPolicy(RateLimitPolicies.Backup, http =>
+                    FixedWindow($"backup:{ClientKey(http)}", limits.BackupPermitLimit, limits.Window));
+
                 options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(http =>
                     http.Request.Path.StartsWithSegments(ChatHub.Route) || http.Request.Path.StartsWithSegments("/health")
+                    || http.Request.Path.StartsWithSegments(ResendRequestsPath) // governed by its own policy
+                    || http.Request.Path.StartsWithSegments(BackupPath) // governed by its own policy
                         ? RateLimitPartition.GetNoLimiter("unlimited")
                         : FixedWindow($"global:{ClientKey(http)}", limits.GlobalPermitLimit, limits.Window));
             });
 
         return services;
     }
+
+    private const string ResendRequestsPath = "/api/messages/resend-requests";
+    private const string BackupPath = "/api/backup";
 
     private static RateLimitPartition<string> FixedWindow(string key, int permitLimit, TimeSpan window) =>
         RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions

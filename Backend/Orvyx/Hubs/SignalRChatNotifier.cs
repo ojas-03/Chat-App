@@ -56,4 +56,21 @@ public sealed class SignalRChatNotifier(
             logger.LogWarning(ex, "Bundle-published notification for user {UserId} failed", userId);
         }
     }
+
+    public async Task ResendRequestedAsync(IReadOnlyCollection<Guid> senderIds)
+    {
+        if (senderIds.Count == 0)
+            return;
+
+        try
+        {
+            await hubContext.Clients
+                .Users(senderIds.Select(id => id.ToString()).ToList())
+                .ResendRequested();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Resend-requested notification failed");
+        }
+    }
 }

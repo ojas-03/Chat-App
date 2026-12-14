@@ -59,3 +59,10 @@ public sealed class RecipientKeysChangedException()
 {
     public override string? ProblemType => "recipient-keys-changed";
 }
+
+/// <summary>The user already has the maximum number of open resend requests.</summary>
+public sealed class TooManyResendRequestsException()
+    : ConflictException("Too many open resend requests. Wait for the senders to answer or for them to expire.")
+{
+    public override string? ProblemType => "too-many-resend-requests";
+}

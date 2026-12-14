@@ -19,4 +19,7 @@ public interface IChatClient
 
     /// <summary>A chat partner published a key bundle (new, or after retiring the old one); sending to them may work again.</summary>
     Task BundlePublished(Guid userId);
+
+    /// <summary>A chat partner asked you to resend messages they could not decrypt; fetch GET /api/messages/resend-requests.</summary>
+    Task ResendRequested();
 }

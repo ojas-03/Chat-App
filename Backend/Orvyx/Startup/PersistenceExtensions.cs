@@ -29,6 +29,8 @@ public static class PersistenceExtensions
         services.AddScoped<IMessageRepository, MessageRepository>();
         services.AddScoped<IRefreshTokenRepository, RefreshTokenRepository>();
         services.AddScoped<IPrekeyRepository, PrekeyRepository>();
+        services.AddScoped<IResendRequestRepository, ResendRequestRepository>();
+        services.AddScoped<IBackupRepository, BackupRepository>();
 
         return services;
     }
