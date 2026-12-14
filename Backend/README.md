@@ -110,6 +110,10 @@ All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `n
 | GET | `/api/keys/bundle/{userId}` | ✓ | Fetch bundle; atomically consumes one one-time prekey |
 | GET | `/api/keys/prekey-count` | ✓ | Remaining one-time prekeys for the caller |
 | DELETE | `/api/keys/bundle?fingerprint={fp}` | ✓ | Retire the caller's bundle and one-time prekeys if its identity fingerprint matches → 204 always (400 without `fingerprint`) |
+| POST | `/api/messages/resend-requests` | ✓ | `{messageIds}` (1-100, all received by the caller, else 400) → 204; ids already requested are ignored. 409 `too-many-resend-requests` above 500 open requests. Pushes `ResendRequested()` to the senders
+| GET | `/api/messages/resend-requests` | ✓ | `{toFulfil: [{messageId, requesterId}], unavailable: [messageId]}`: requests to answer as sender, and the caller's requests marked unavailable or older than 30 days
+| POST | `/api/messages/resend-requests/{messageId}/unavailable` | ✓ | Sender cannot resend it → 204 (404 unless the caller is the sender)
+| DELETE | `/api/messages/resend-requests/{messageId}` | ✓ | Sender (fulfilled) or requester (no longer needed) → 204; 404 for anyone else
 | GET | `/health/live`, `/health/ready` | – | Liveness / database readiness |
 
 ### Authentication
@@ -138,10 +142,11 @@ string for WebSockets).
 | server → client | `UserOnline(userId)` / `UserOffline(userId)` | To chat partners only |
 | server → client | `IdentityKeyChanged(userId)` | A partner published a new identity key |
 | server → client | `BundlePublished(userId)` | A partner published a key bundle (new, or after retiring the old one) |
+| server → client | `ResendRequested()` | A partner asked you to resend messages; fetch `GET /api/messages/resend-requests`
 
 ### Rate limits (per window, default 1 minute)
 
-Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Everything else: 300 per user (or IP).
+Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Resend requests: 600 per user. Everything else: 300 per user (or IP).
 Exceeding returns 429 with `Retry-After`. Configure under `RateLimiting`.
 
 ## Known limits before multi-instance deployment
