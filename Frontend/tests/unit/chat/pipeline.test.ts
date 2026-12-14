@@ -829,6 +829,71 @@ describe('waiting sends', () => {
     ])
   })
 
+  test('a send to a partner with no bundle becomes waiting', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    // No session yet, and bob has no bundle: encrypting cannot start one.
+    const restore = await retire(bob)
+    const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+
+    world.clock += 1000
+    const text = await alice.pipeline.sendText(bobId, 'are you there')
+    const image = await alice.pipeline.sendImage(bobId, png, 'look')
+    world.clock += 1000
+    const plain = await alice.pipeline.sendImage(bobId, png)
+
+    expect(text).toMatchObject({ kind: 'text', body: 'are you there', status: 'waiting' })
+    expect(image).toMatchObject({
+      kind: 'image',
+      body: 'look',
+      imageUrl: world.backend.imageUploads[0]!.url,
+      status: 'waiting',
+    })
+    // An image without a caption needs no keys.
+    expect(plain.status).toBe('sent')
+    expect((await alice.stores.messages.waiting(bobId)).map((m) => m.localId)).toEqual([
+      text.localId,
+      image.localId,
+    ])
+    expect(await alice.stores.sessions.get(bobId)).toBeUndefined()
+
+    restore()
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+    expect(await statusOf(alice, [text, image])).toEqual(['sent', 'sent'])
+    expect((await chat(bob, alice.user.id)).map((m) => [m.kind, m.body])).toEqual([
+      ['text', 'are you there'],
+      ['image', 'look'],
+      ['image', undefined],
+    ])
+  })
+
+  test('after a retry finds no bundle, a new send waits too', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    world.clock += 1000
+    const one = await alice.pipeline.sendText(bobId, 'one')
+    expect(one.status).toBe('waiting')
+
+    // The retry drops the session and finds no bundle: still waiting.
+    await alice.pipeline.retryWaiting(bobId)
+    expect(await statusOf(alice, [one])).toEqual(['waiting'])
+    expect(await alice.stores.sessions.get(bobId)).toBeUndefined()
+
+    world.clock += 1000
+    const two = await alice.pipeline.sendText(bobId, 'two')
+    expect(two).toMatchObject({ status: 'waiting', body: 'two' })
+
+    restore()
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+    expect(await statusOf(alice, [one, two])).toEqual(['sent', 'sent'])
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello', 'one', 'two'])
+  })
+
   test('a captioned image waits with its URL', async () => {
     const [alice, bob] = await pair()
     const bobId = bob.user.id

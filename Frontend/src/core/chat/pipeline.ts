@@ -2,7 +2,12 @@ import { ApiError } from '../api/http'
 import type { MessageDto } from '../api/types'
 import { assertWithinLimit, type Payload } from '../crypto/envelope'
 import { DuplicateMessageError } from '../crypto/ratchet'
-import { NoSessionError, StaleDeviceError, type SessionManager } from '../crypto/sessionManager'
+import {
+  NoBundleError,
+  NoSessionError,
+  StaleDeviceError,
+  type SessionManager,
+} from '../crypto/sessionManager'
 import type { Emitter } from '../events'
 import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
@@ -132,7 +137,8 @@ export class MessagePipeline {
 
   /**
    * Encrypts and stores the message as *sending* in one transaction, then sends it; resolves
-   * (never throws) on hub failure: *failed*, or *waiting* when the recipient's keys changed.
+   * (never throws) on hub failure: *failed*, or *waiting* when the recipient's keys changed. A
+   * partner with no keys at all (signed out) gets it *waiting*, unencrypted until they return.
    */
   sendText(partnerId: string, body: string): Promise<StoredMessage> {
     return this.run(async () => {
@@ -157,6 +163,11 @@ export class MessagePipeline {
         })
       } catch (e) {
         this.inFlight.delete(row.localId)
+        // The partner has no keys now (signed out): it waits for their next bundle, unencrypted
+        // but sealed locally like every row.
+        if (e instanceof NoBundleError) {
+          return this.locked(partnerId, () => this.add({ ...row, status: 'waiting' }))
+        }
         throw e
       }
       this.deps.events.emit('messageAdded', row)
@@ -212,8 +223,8 @@ export class MessagePipeline {
   /**
    * Uploads the image, then sends its URL with the encrypted caption and stores it once the server
    * has it. The send runs inside the conversation lock so the echo finds the stored id. A caption
-   * refused for the recipient's keys is stored *waiting*, with the uploaded URL. Other failures
-   * throw; nothing is stored and there is no retry.
+   * refused for the recipient's keys, or for a partner with none, is stored *waiting* with the
+   * uploaded URL. Other failures throw; nothing is stored and there is no retry.
    */
   sendImage(partnerId: string, file: Blob, caption?: string): Promise<StoredMessage> {
     return this.run(async () => {
@@ -229,12 +240,19 @@ export class MessagePipeline {
       const { url } = await this.deps.uploadImage(file)
       const createdAt = this.nowIso()
       let envelope: string | undefined
+      let noBundle = false
       if (body !== undefined) {
-        envelope = await this.deps.sessions.encrypt(partnerId, {
-          type: 'text',
-          body,
-          sentAt: createdAt,
-        })
+        try {
+          envelope = await this.deps.sessions.encrypt(partnerId, {
+            type: 'text',
+            body,
+            sentAt: createdAt,
+          })
+        } catch (e) {
+          // The partner has no keys now (signed out): the captioned image waits with its URL.
+          if (!(e instanceof NoBundleError)) throw e
+          noBundle = true
+        }
       }
       return this.locked(partnerId, async () => {
         const row: StoredMessage = {
@@ -247,6 +265,7 @@ export class MessagePipeline {
           status: 'waiting',
           createdAt,
         }
+        if (noBundle) return this.add(row)
         let dto: MessageDto
         try {
           dto = await this.transmit(partnerId, { text: envelope, imageUrl: url })
