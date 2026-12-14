@@ -111,6 +111,9 @@ public sealed class BackupTests(OrvyxFactory factory)
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(user, B64(16 * 1024 + 1))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(user, "not base64!")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(user)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await user.Client.PostAsJsonAsync(Records, new { records = new string?[] { null } }, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await Upload(user, "")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await user.Client.PutAsJsonAsync(Route, new { keyCheck = (string?)null }, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await Upload(user, Enumerable.Repeat(B64(40), 101).ToArray())).StatusCode);
 
         // A full batch of maximum-size records fits in the request body.

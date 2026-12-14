@@ -82,8 +82,11 @@ public sealed class BackupService(IBackupRepository backups, IUnitOfWork unitOfW
         return new BackupRecordsPage(items, rows.Count > limit ? page[^1].Id : null);
     }
 
-    private static byte[] Decode(string value, string field)
+    private static byte[] Decode(string? value, string field)
     {
+        if (string.IsNullOrEmpty(value))
+            throw new BadRequestException($"{field} must not be empty.");
+
         try
         {
             return WebEncoders.Base64UrlDecode(value);
