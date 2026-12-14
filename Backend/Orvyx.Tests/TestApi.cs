@@ -60,6 +60,17 @@ public static class TestApi
         return sender.Client.PostAsync($"/api/messages/{receiverId}", form, Ct);
     }
 
+    public static Task<HttpResponseMessage> SendAsync(
+        this TestUser sender, Guid receiverId, string? text, string? imageUrl)
+    {
+        var form = new MultipartFormDataContent();
+        if (text is not null)
+            form.Add(new StringContent(text), "text");
+        if (imageUrl is not null)
+            form.Add(new StringContent(imageUrl), "imageUrl");
+        return sender.Client.PostAsync($"/api/messages/{receiverId}", form, Ct);
+    }
+
     public static string Base64Url(byte[] bytes) =>
         Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 

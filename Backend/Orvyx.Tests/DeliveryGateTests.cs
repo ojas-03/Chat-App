@@ -74,7 +74,7 @@ public sealed class DeliveryGateTests(OrvyxFactory factory)
         await using var hub = await factory.ConnectHubAsync(alice);
 
         var error = await Assert.ThrowsAsync<HubException>(() =>
-            hub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, V2("AAAAAAAAAAAAAAAAAAAAAA"), Ct));
+            hub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, V2("AAAAAAAAAAAAAAAAAAAAAA"), null, Ct));
 
         Assert.Contains("recipient-keys-changed:", error.Message);
     }
