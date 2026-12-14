@@ -79,17 +79,40 @@ public sealed class MessageTests(OrvyxFactory factory)
     }
 
     [Theory]
-    [InlineData("https://example.com/image/upload/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://example.com/demo/image/upload/orvyx/messages/{0}/a.png", false)]
     [InlineData("http://res.cloudinary.com/demo/image/upload/orvyx/messages/{0}/a.png", false)]
     [InlineData("https://res.cloudinary.com/demo/image/upload/orvyx/profile-pictures/{0}/a.png", false)]
     [InlineData("https://res.cloudinary.com/demo/image/upload/other/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/evil/image/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/raw/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/../other/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/", false)]
+    [InlineData("https://res.cloudinary.com:8443/demo/image/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://user:pw@res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png", false)]
     [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/orvyx/messages/{0}/a.png", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png?x=1", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{1}/a.png", true)]
     public void Message_image_urls_must_belong_to_the_sender(string template, bool expected)
     {
         var sender = Guid.NewGuid();
-        var url = string.Format(template, sender);
-        Assert.Equal(expected, Orvyx.Common.MessageImageUrls.BelongsTo(url, "orvyx", sender));
-        Assert.False(Orvyx.Common.MessageImageUrls.BelongsTo(url, "orvyx", Guid.NewGuid()));
+        var url = string.Format(template, sender, sender.ToString().ToUpperInvariant());
+        Assert.Equal(expected, Orvyx.Common.MessageImageUrls.BelongsTo(url, "demo", "orvyx", sender));
+        Assert.False(Orvyx.Common.MessageImageUrls.BelongsTo(url, "demo", "orvyx", Guid.NewGuid()));
+        Assert.False(Orvyx.Common.MessageImageUrls.BelongsTo(url, " ", "orvyx", sender));
+    }
+
+    [Fact]
+    public async Task Whitespace_image_url_without_text_is_400_and_stores_nothing()
+    {
+        var alice = await factory.RegisterAsync();
+        var bob = await factory.RegisterAsync();
+
+        var response = await alice.SendAsync(bob.Id, null, "   ");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var history = await alice.Client.GetFromJsonAsync<PagedResponse<MessageResponse>>($"/api/messages/{bob.Id}", Ct);
+        Assert.Empty(history!.Items);
     }
 
     [Fact]

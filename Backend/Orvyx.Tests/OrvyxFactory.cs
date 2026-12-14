@@ -34,6 +34,7 @@ public sealed class OrvyxFactory : WebApplicationFactory<Program>, IAsyncLifetim
         builder.ConfigureAppConfiguration(config => config.AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["ConnectionStrings:DefaultConnection"] = ConnectionString,
+            ["Cloudinary:CloudName"] = "demo",
             ["RateLimiting:AuthPermitLimit"] = "100000",
             ["RateLimiting:PrekeyFetchPermitLimit"] = "100000",
             ["RateLimiting:GlobalPermitLimit"] = "100000",

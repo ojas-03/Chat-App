@@ -25,6 +25,7 @@ public sealed class MessageService(
     {
         if (string.IsNullOrWhiteSpace(text))
             text = null;
+        imageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : imageUrl.Trim();
 
         if (senderId == receiverId)
             throw new BadRequestException("You cannot send a message to yourself.");
@@ -35,11 +36,9 @@ public sealed class MessageService(
             throw new BadRequestException(
                 $"Message text must not exceed {ValidationLimits.MessageTextMaxLength} characters.");
         }
-        if (string.IsNullOrWhiteSpace(imageUrl))
-            imageUrl = null;
         if (imageUrl is not null
             && (imageUrl.Length > ValidationLimits.UrlMaxLength
-                || !MessageImageUrls.BelongsTo(imageUrl, cloudinary.Value.RootFolder, senderId)))
+                || !MessageImageUrls.BelongsTo(imageUrl, cloudinary.Value.CloudName, cloudinary.Value.RootFolder, senderId)))
         {
             throw new BadRequestException("Image URL is not one of your uploaded message images.");
         }
