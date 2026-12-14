@@ -133,7 +133,8 @@ describe('createApi', () => {
     await api.users.search('ann', 5)
     await api.conversations.list()
     await api.messages.list('u2', 'c1', 10)
-    await api.messages.send('u2', { text: 'hi', image: new Blob(['x']) })
+    await api.messages.send('u2', { text: 'hi', imageUrl: 'https://img.test/u1/a.png' })
+    await api.messages.uploadImage(new Blob(['x'], { type: 'image/png' }))
     const urls = f.calls.map((c) => c.url)
     expect(urls).toContain('/api/users/search?q=ann&limit=5')
     expect(urls).toContain('/api/conversations')
@@ -141,7 +142,11 @@ describe('createApi', () => {
     const send = f.calls.find((c) => c.init.method === 'POST' && c.url === '/api/messages/u2')!
     const form = send.init.body as FormData
     expect(form.get('text')).toBe('hi')
-    expect(form.get('image')).toBeInstanceOf(Blob)
+    expect(form.get('imageUrl')).toBe('https://img.test/u1/a.png')
+    expect(form.has('image')).toBe(false)
+    const upload = f.calls.find((c) => c.url === '/api/messages/images')!
+    expect(upload.init.method).toBe('POST')
+    expect((upload.init.body as FormData).get('image')).toBeInstanceOf(Blob)
   })
 
   test('retireBundle deletes the bundle for one fingerprint', async () => {

@@ -77,7 +77,9 @@ export type PipelineDeps = {
   sessions: Pick<SessionManager, 'encrypt' | 'decrypt' | 'restartSession'>
   hub: Pick<ChatHub, 'sendMessage'>
   /** `POST /api/messages/{receiverId}` (multipart). */
-  sendImageRest(receiverId: string, msg: { text?: string; image?: Blob }): Promise<MessageDto>
+  sendRest(receiverId: string, msg: { text?: string; imageUrl?: string }): Promise<MessageDto>
+  /** `POST /api/messages/images`. */
+  uploadImage(image: Blob): Promise<{ url: string }>
   /** A partner's name for system lines. Never rejects. */
   displayName(userId: string): Promise<string>
   me: string
@@ -106,7 +108,8 @@ function orderTime(sentAt: string | undefined, serverAt: string): string {
 
 /**
  * Send, receive and retry. Store writes for a conversation run under its `conv:` lock; network
- * calls run outside it, except the image upload. The lock is taken before SessionManager's
+ * calls run outside it, except an image send and the resend of a waiting message (their echo must
+ * find the stored id). The lock is taken before SessionManager's
  * `session:` lock, never inside it. A decrypted message is stored in the same transaction as the
  * ratchet state it consumed, so a failure loses neither: the next sync fetches it again.
  */
@@ -207,9 +210,10 @@ export class MessagePipeline {
   }
 
   /**
-   * Uploads an image (and the encrypted caption) and stores it once the server has it. The upload
-   * runs inside the conversation lock so the echo finds the stored id. Failures throw; nothing is
-   * stored and there is no retry.
+   * Uploads the image, then sends its URL with the encrypted caption and stores it once the server
+   * has it. The send runs inside the conversation lock so the echo finds the stored id. A caption
+   * refused for the recipient's keys is stored *waiting*, with the uploaded URL. Other failures
+   * throw; nothing is stored and there is no retry.
    */
   sendImage(partnerId: string, file: Blob, caption?: string): Promise<StoredMessage> {
     return this.run(async () => {
@@ -221,25 +225,39 @@ export class MessagePipeline {
       }
       // The backend drops a blank caption, so a whitespace-only one is not encrypted either.
       const body = caption?.trim() ? caption : undefined
+      if (body !== undefined) assertWithinLimit(body)
+      const { url } = await this.deps.uploadImage(file)
+      const createdAt = this.nowIso()
       let envelope: string | undefined
       if (body !== undefined) {
-        assertWithinLimit(body)
         envelope = await this.deps.sessions.encrypt(partnerId, {
           type: 'text',
           body,
-          sentAt: this.nowIso(),
+          sentAt: createdAt,
         })
       }
       return this.locked(partnerId, async () => {
-        const dto = await this.deps.sendImageRest(partnerId, { text: envelope, image: file })
-        return this.add({
+        const row: StoredMessage = {
           localId: crypto.randomUUID(),
-          serverId: dto.id,
           conversationId: partnerId,
           direction: 'out',
           kind: 'image',
           body,
-          imageUrl: dto.imageUrl ?? undefined,
+          imageUrl: url,
+          status: 'waiting',
+          createdAt,
+        }
+        let dto: MessageDto
+        try {
+          dto = await this.transmit(partnerId, { text: envelope, imageUrl: url })
+        } catch (e) {
+          if (e instanceof RecipientKeysChangedError) return this.add(row)
+          throw e
+        }
+        return this.add({
+          ...row,
+          serverId: dto.id,
+          imageUrl: dto.imageUrl ?? url,
           envelope,
           status: 'sent',
           createdAt: dto.createdAt,
@@ -303,7 +321,7 @@ export class MessagePipeline {
       let dto: MessageDto | null = null
       let keysChanged = false
       try {
-        dto = await this.transmit(partnerId, row.envelope!)
+        dto = await this.transmit(partnerId, { text: row.envelope! })
       } catch (e) {
         // Marked failed below (the user can retry), or waiting for the partner's new keys.
         keysChanged = e instanceof RecipientKeysChangedError
@@ -326,10 +344,17 @@ export class MessagePipeline {
     }
   }
 
-  /** Hub send; a rejection for the recipient's keys becomes `RecipientKeysChangedError`. */
-  private async transmit(partnerId: string, text: string): Promise<MessageDto> {
+  /**
+   * Text goes over the hub, images over REST. A rejection for the recipient's keys becomes
+   * `RecipientKeysChangedError`.
+   */
+  private async transmit(
+    partnerId: string,
+    msg: { text: string } | { text?: string; imageUrl: string },
+  ): Promise<MessageDto> {
     try {
-      return await this.deps.hub.sendMessage(partnerId, text)
+      if ('imageUrl' in msg) return await this.deps.sendRest(partnerId, msg)
+      return await this.deps.hub.sendMessage(partnerId, msg.text)
     } catch (e) {
       throw RecipientKeysChangedError.from(e) ?? e
     }
@@ -353,16 +378,24 @@ export class MessagePipeline {
   private async sendWaiting(localId: string): Promise<boolean> {
     const current = await this.deps.stores.messages.get(localId)
     if (current?.status !== 'waiting') return true
-    const { conversationId: partnerId, body, createdAt } = current
-    let envelope: string
+    const { conversationId: partnerId, body, imageUrl, createdAt } = current
+    let envelope: string | undefined
     let dto: MessageDto
     try {
-      envelope = await this.deps.sessions.encrypt(partnerId, {
-        type: 'text',
-        body: body ?? '',
-        sentAt: createdAt,
-      })
-      dto = await this.transmit(partnerId, envelope)
+      if (body !== undefined) {
+        envelope = await this.deps.sessions.encrypt(partnerId, {
+          type: 'text',
+          body,
+          sentAt: createdAt,
+        })
+      }
+      if (imageUrl !== undefined) {
+        dto = await this.transmit(partnerId, { text: envelope, imageUrl })
+      } else if (envelope !== undefined) {
+        dto = await this.transmit(partnerId, { text: envelope })
+      } else {
+        return true // nothing to send
+      }
     } catch {
       // Keys still retired, no bundle yet, offline: the next trigger tries again.
       return false

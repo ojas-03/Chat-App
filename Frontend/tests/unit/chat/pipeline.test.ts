@@ -377,7 +377,8 @@ test('image with caption: url kept, caption decrypted', async () => {
   await world.settle()
 
   const server = lastServerMessage()
-  expect(server.imageUrl).toBeTruthy()
+  // Uploaded first, then sent by URL.
+  expect(world.backend.imageUploads).toEqual([{ userId: alice.user.id, url: server.imageUrl }])
   expect(server.text).not.toContain('look')
   expect(sent).toMatchObject({
     kind: 'image',
@@ -418,11 +419,25 @@ test('invalid images are rejected before encrypting or uploading', async () => {
     InvalidImageError,
   )
   expect(encrypt).not.toHaveBeenCalled()
+  expect(world.backend.imageUploads).toHaveLength(0)
   expect(world.backend.messages).toHaveLength(0)
   expect(await chat(alice, bob.user.id)).toHaveLength(0)
 })
 
 test('a failed image upload throws and stores nothing', async () => {
+  const [alice, bob] = await pair()
+  const encrypt = vi.spyOn(alice.sessions, 'encrypt')
+  const gif = new Blob([new Uint8Array(3)], { type: 'image/gif' })
+  world.backend.failImageUploads = 1
+  await expect(alice.pipeline.sendImage(bob.user.id, gif, 'caption')).rejects.toMatchObject({
+    status: 503,
+  })
+  expect(encrypt).not.toHaveBeenCalled()
+  expect(world.backend.messages).toHaveLength(0)
+  expect(await chat(alice, bob.user.id)).toHaveLength(0)
+})
+
+test('a failed image send throws and stores nothing', async () => {
   const [alice] = await pair()
   const ghost = world.id('ghost')
   const gif = new Blob([new Uint8Array(3)], { type: 'image/gif' })
@@ -812,6 +827,58 @@ describe('waiting sends', () => {
       ['from the future', posted[1]![1]],
       ['not a date', posted[2]![1]],
     ])
+  })
+
+  test('a captioned image waits with its URL', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
+    const onServer = world.backend.messages.length
+
+    world.clock += 1000
+    const waiting = await alice.pipeline.sendImage(bobId, png, 'look at this')
+
+    const [upload] = world.backend.imageUploads
+    expect(waiting).toMatchObject({
+      kind: 'image',
+      direction: 'out',
+      status: 'waiting',
+      imageUrl: upload!.url,
+      body: 'look at this',
+      createdAt: new Date(world.clock).toISOString(),
+    })
+    expect(waiting.serverId).toBeUndefined()
+    expect(await alice.stores.messages.get(waiting.localId)).toMatchObject({
+      status: 'waiting',
+      imageUrl: upload!.url,
+      body: 'look at this',
+    })
+    expect(world.backend.messages).toHaveLength(onServer)
+
+    // An image without a caption carries no ciphertext: it is not held back.
+    const plain = await alice.pipeline.sendImage(bobId, png)
+    expect(plain.status).toBe('sent')
+
+    restore()
+    world.clock += 60_000
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+
+    const row = (await alice.stores.messages.get(waiting.localId))!
+    expect(row).toMatchObject({ status: 'sent', createdAt: waiting.createdAt })
+    const server = world.backend.messages.find((m) => m.id === row.serverId)!
+    expect(server.imageUrl).toBe(upload!.url)
+    // Uploaded once; the retry sends the same URL.
+    expect(world.backend.imageUploads).toHaveLength(2)
+    expect(await bob.stores.messages.getByServerId(server.id)).toMatchObject({
+      kind: 'image',
+      imageUrl: upload!.url,
+      body: 'look at this',
+      createdAt: waiting.createdAt,
+    })
   })
 
   test('every outgoing payload carries sentAt', async () => {

@@ -50,10 +50,15 @@ export class FakeBackend {
   echo: 'first' | 'last' = 'first'
   /** While set, `GET /api/conversations` waits for it. */
   conversationsGate: Promise<void> | null = null
+  /** `POST /api/messages/images` results, in order: who uploaded which URL. */
+  readonly imageUploads: { userId: string; url: string }[] = []
+  /** Upcoming image uploads that fail with a 503. */
+  failImageUploads = 0
 
   private readonly connected = new Set<FakeHub>()
   private readonly pending = new Set<Promise<void>>()
   private seq = 0
+  private uploadSeq = 0
   private lastAt = 0
 
   constructor(readonly now: () => number) {}
@@ -81,6 +86,7 @@ export class FakeBackend {
       messages: {
         list: async (partnerId, cursor, limit) => this.page(userId, partnerId, cursor, limit),
         send: async (receiverId, msg) => this.sendRest(userId, receiverId, msg),
+        uploadImage: async (image) => this.uploadImage(userId, image),
       },
       keys: {
         ...keys,
@@ -218,17 +224,34 @@ export class FakeBackend {
     }
   }
 
+  /** `POST /api/messages/images`: the URL lies in the uploader's own folder. */
+  private async uploadImage(userId: string, image: Blob): Promise<{ url: string }> {
+    if (this.failImageUploads > 0) {
+      this.failImageUploads -= 1
+      throw new ApiError(503, 'Service Unavailable')
+    }
+    if (image.size > MAX_IMAGE_BYTES) throw new ApiError(400, 'Image too large')
+    if (!IMAGE_TYPES.has(image.type)) throw new ApiError(400, 'Unsupported image type')
+    const url = `https://images.test/${userId}/${++this.uploadSeq}.img`
+    this.imageUploads.push({ userId, url })
+    return { url }
+  }
+
+  /** The backend accepts only image URLs from the sender's own upload folder. */
+  checkImageUrl(userId: string, imageUrl: string | null | undefined): string | null {
+    if (imageUrl === undefined || imageUrl === null || imageUrl.trim() === '') return null
+    if (!imageUrl.startsWith(`https://images.test/${userId}/`)) {
+      throw new ApiError(400, 'Bad Request', 'The image URL is not one of your uploads.')
+    }
+    return imageUrl
+  }
+
   private async sendRest(
     userId: string,
     receiverId: string,
-    msg: { text?: string; image?: Blob },
+    msg: { text?: string; imageUrl?: string },
   ): Promise<MessageDto> {
-    let imageUrl: string | null = null
-    if (msg.image) {
-      if (msg.image.size > MAX_IMAGE_BYTES) throw new ApiError(400, 'Image too large')
-      if (!IMAGE_TYPES.has(msg.image.type)) throw new ApiError(400, 'Unsupported image type')
-      imageUrl = `https://images.test/${this.seq + 1}.img`
-    }
+    const imageUrl = this.checkImageUrl(userId, msg.imageUrl)
     try {
       await this.gate(receiverId, msg.text ?? null)
     } catch (e) {
@@ -359,11 +382,17 @@ export class FakeHub implements ChatHub {
     this.events.emit('closed')
   }
 
-  async sendMessage(receiverId: string, text: string): Promise<MessageDto> {
+  async sendMessage(receiverId: string, text: string, imageUrl?: string): Promise<MessageDto> {
     if (!this.connected) throw new Error('Not connected')
     if (this.backend.failHubSends > 0) {
       this.backend.failHubSends -= 1
       throw new Error('Connection lost')
+    }
+    let image: string | null
+    try {
+      image = this.backend.checkImageUrl(this.userId, imageUrl)
+    } catch (e) {
+      throw new Error((e as ApiError).detail)
     }
     try {
       await this.backend.gate(receiverId, text)
@@ -373,7 +402,7 @@ export class FakeHub implements ChatHub {
       if (e instanceof NotVersion2) throw new Error(e.message)
       throw e
     }
-    const dto = this.backend.store(this.userId, receiverId, text, null)
+    const dto = this.backend.store(this.userId, receiverId, text, image)
     this.backend.deliver(dto, this.backend.echo === 'first' ? 'now' : 'later')
     return dto
   }

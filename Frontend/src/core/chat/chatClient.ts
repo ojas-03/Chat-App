@@ -20,7 +20,7 @@ export type { ChatEvents, ConnectionState } from './pipeline'
 export type ChatApi = {
   users: Pick<Api['users'], 'get'>
   conversations: Pick<Api['conversations'], 'list'>
-  messages: Pick<Api['messages'], 'list' | 'send'>
+  messages: Pick<Api['messages'], 'list' | 'send' | 'uploadImage'>
   keys: KeysApi
 }
 
@@ -104,7 +104,8 @@ export class ChatClient extends Emitter<ChatEvents> {
       stores,
       sessions: this.sessions,
       hub: this.hub,
-      sendImageRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
+      sendRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
+      uploadImage: (image) => opts.api.messages.uploadImage(image),
       displayName: (id) => this.displayName(id),
       me: opts.user.id,
       keysCreatedAt,

@@ -27,6 +27,11 @@ export interface MessageDto {
   createdAt: string
 }
 
+/** `POST /api/messages/images`: where the uploaded image is, to send by URL. */
+export interface UploadImageResponse {
+  url: string
+}
+
 export interface ConversationDto {
   user: UserSummary
   lastMessageAt: string

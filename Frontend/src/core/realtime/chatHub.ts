@@ -23,7 +23,8 @@ export type ChatHubEvents = {
 export interface ChatHub {
   start(): Promise<void>
   stop(): Promise<void>
-  sendMessage(receiverId: string, text: string): Promise<MessageDto>
+  /** `imageUrl`: an image uploaded with `api.messages.uploadImage`. */
+  sendMessage(receiverId: string, text: string, imageUrl?: string): Promise<MessageDto>
   getOnlineUsers(ids: string[]): Promise<string[]>
   on<K extends keyof ChatHubEvents>(event: K, fn: (...args: ChatHubEvents[K]) => void): () => void
 }
@@ -65,8 +66,9 @@ export function createChatHub(baseUrl: string, tokenProvider: () => Promise<stri
       return starting
     },
     stop: () => connection.stop(),
-    sendMessage: (receiverId, text) =>
-      connection.invoke<MessageDto>('SendMessage', receiverId, text),
+    // The hub method takes all three arguments.
+    sendMessage: (receiverId, text, imageUrl) =>
+      connection.invoke<MessageDto>('SendMessage', receiverId, text, imageUrl ?? null),
     getOnlineUsers: (ids) => connection.invoke<string[]>('GetOnlineUsers', ids),
     on: (event, fn) => events.on(event, fn),
   }

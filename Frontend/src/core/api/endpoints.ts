@@ -6,6 +6,7 @@ import type {
   PrekeyBundleDto,
   PrekeyCountDto,
   UploadBundleRequest,
+  UploadImageResponse,
   UserProfile,
   UserSummary,
 } from './types'
@@ -33,11 +34,17 @@ export function createApi(client: ApiClient) {
     messages: {
       list: (userId: string, cursor?: string, limit?: number) =>
         client.request<Paged<MessageDto>>('GET', `/api/messages/${userId}${qs({ cursor, limit })}`),
-      send: (receiverId: string, msg: { text?: string; image?: Blob }) => {
+      /** Text (an envelope) and/or the URL of an image uploaded with `uploadImage`. */
+      send: (receiverId: string, msg: { text?: string; imageUrl?: string }) => {
         const form = new FormData()
         if (msg.text !== undefined) form.append('text', msg.text)
-        if (msg.image) form.append('image', msg.image)
+        if (msg.imageUrl !== undefined) form.append('imageUrl', msg.imageUrl)
         return client.request<MessageDto>('POST', `/api/messages/${receiverId}`, form)
+      },
+      uploadImage: (image: Blob) => {
+        const form = new FormData()
+        form.append('image', image)
+        return client.request<UploadImageResponse>('POST', '/api/messages/images', form)
       },
     },
     keys: {
