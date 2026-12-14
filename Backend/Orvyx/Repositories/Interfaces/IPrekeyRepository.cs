@@ -22,5 +22,8 @@ public interface IPrekeyRepository
     /// </summary>
     Task<OneTimePrekeyDto?> ConsumeOneTimePrekeyAsync(Guid bundleId, DateTime consumedAt, CancellationToken cancellationToken);
 
+    /// <summary>Executes immediately. Reads the identity key under a shared row lock (FOR SHARE); call inside a transaction.</summary>
+    Task<string?> GetIdentityKeyForShareAsync(Guid userId, CancellationToken cancellationToken);
+
     Task<int> CountUnconsumedAsync(Guid userId, CancellationToken cancellationToken);
 }

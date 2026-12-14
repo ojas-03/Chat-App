@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
 using Orvyx.Models.DTOs;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -58,6 +59,27 @@ public static class TestApi
             form.Add(new StringContent(text), "text");
         return sender.Client.PostAsync($"/api/messages/{receiverId}", form, Ct);
     }
+
+    public static string Base64Url(byte[] bytes) =>
+        Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+    /// <summary>Publishes a bundle with a random identity key and returns its fingerprint.</summary>
+    public static async Task<string> PublishBundleAsync(this TestUser user)
+    {
+        var identity = Base64Url(RandomNumberGenerator.GetBytes(32));
+        var response = await user.Client.PostAsJsonAsync("/api/keys/bundle", new
+        {
+            identityPublicKey = identity,
+            signedPrekey = "signed",
+            signedPrekeySignature = "signature",
+            signedPrekeyId = 1,
+            oneTimePrekeys = Array.Empty<object>(),
+        }, Ct);
+        response.EnsureSuccessStatusCode();
+        return Orvyx.Common.IdentityFingerprint.Of(identity);
+    }
+
+    public static string V2(string to, string c = "AAAA") => $$"""{"v":2,"to":"{{to}}","c":"{{c}}"}""";
 
     public static async Task<HubConnection> ConnectHubAsync(this OrvyxFactory factory, TestUser user)
     {

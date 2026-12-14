@@ -15,13 +15,13 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
-
-        Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(alice.Id, "hi me")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await alice.SendTextAsync(Guid.NewGuid(), "hi?")).StatusCode);
+        var fp = await bob.PublishBundleAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(alice.Id, V2(fp))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await alice.SendTextAsync(Guid.NewGuid(), V2(fp))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, null)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, "   ")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, new string('x', 10_001))).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await alice.SendTextAsync(bob.Id, "hello")).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await alice.SendTextAsync(bob.Id, V2(fp))).StatusCode);
     }
 
     [Fact]
@@ -43,11 +43,14 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
+        var bobFp = await bob.PublishBundleAsync();
+        var aliceFp = await alice.PublishBundleAsync();
         var sent = new List<Guid>();
         for (var i = 0; i < 5; i++)
         {
-            var sender = i % 2 == 0 ? alice : bob;
-            var response = await sender.SendTextAsync(sender == alice ? bob.Id : alice.Id, $"message {i}");
+            var response = await (i % 2 == 0
+                ? alice.SendTextAsync(bob.Id, V2(bobFp, $"m{i}"))
+                : bob.SendTextAsync(alice.Id, V2(aliceFp, $"m{i}")));
             sent.Add((await response.Content.ReadFromJsonAsync<MessageResponse>(Ct))!.Id);
         }
 
@@ -83,9 +86,11 @@ public sealed class MessageTests(OrvyxFactory factory)
         var bob = await factory.RegisterAsync("Bob");
         var carol = await factory.RegisterAsync("Carol");
         var stranger = await factory.RegisterAsync();
+        var bobFp = await bob.PublishBundleAsync();
+        var aliceFp = await alice.PublishBundleAsync();
 
-        await alice.SendTextAsync(bob.Id, "hi bob");
-        await carol.SendTextAsync(alice.Id, "hi alice");
+        await alice.SendTextAsync(bob.Id, V2(bobFp));
+        await carol.SendTextAsync(alice.Id, V2(aliceFp));
 
         var response = await alice.Client.GetAsync("/api/conversations", Ct);
         var json = await response.Content.ReadAsStringAsync(Ct);
@@ -103,6 +108,7 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
+        var fp = await bob.PublishBundleAsync();
         await using var bobHub = await factory.ConnectHubAsync(bob);
         await using var aliceHub = await factory.ConnectHubAsync(alice);
 
@@ -118,11 +124,11 @@ public sealed class MessageTests(OrvyxFactory factory)
             }
         });
 
-        await alice.SendTextAsync(bob.Id, "via rest");
-        var viaHub = await aliceHub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, "via hub", Ct);
+        await alice.SendTextAsync(bob.Id, V2(fp, "rest"));
+        var viaHub = await aliceHub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, V2(fp, "hub"), Ct);
 
         await twoMessages.Task.WaitAsync(TimeSpan.FromSeconds(15), Ct);
-        Assert.Equal(["via rest", "via hub"], received.Select(m => m.Text));
+        Assert.Equal([V2(fp, "rest"), V2(fp, "hub")], received.Select(m => m.Text));
         Assert.Equal(viaHub.Id, received[1].Id);
     }
 
@@ -133,7 +139,7 @@ public sealed class MessageTests(OrvyxFactory factory)
         await using var hub = await factory.ConnectHubAsync(alice);
 
         var error = await Assert.ThrowsAsync<HubException>(() =>
-            hub.InvokeAsync<MessageResponse>("SendMessage", Guid.NewGuid(), "hello?", Ct));
+            hub.InvokeAsync<MessageResponse>("SendMessage", Guid.NewGuid(), V2("AAAAAAAAAAAAAAAAAAAAAA"), Ct));
 
         Assert.Contains("Recipient not found.", error.Message);
     }
@@ -144,7 +150,8 @@ public sealed class MessageTests(OrvyxFactory factory)
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
         var stranger = await factory.RegisterAsync();
-        await alice.SendTextAsync(bob.Id, "hi");
+        var bobFp = await bob.PublishBundleAsync();
+        await alice.SendTextAsync(bob.Id, V2(bobFp));
 
         await using var bobHub = await factory.ConnectHubAsync(bob);
         await using var strangerHub = await factory.ConnectHubAsync(stranger);

@@ -52,7 +52,8 @@ public sealed class KeyTests(OrvyxFactory factory)
     {
         var owner = await factory.RegisterAsync();
         var partner = await factory.RegisterAsync();
-        await partner.SendTextAsync(owner.Id, "hi");
+        var ownerFp = await owner.PublishBundleAsync();
+        await partner.SendTextAsync(owner.Id, V2(ownerFp));
         await Upload(owner, "identity-old", [1, 2, 3]);
 
         await using var partnerHub = await factory.ConnectHubAsync(partner);

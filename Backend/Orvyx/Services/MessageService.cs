@@ -10,6 +10,7 @@ namespace Orvyx.Services;
 public sealed class MessageService(
     IMessageRepository messages,
     IUserRepository users,
+    IPrekeyRepository prekeys,
     IUnitOfWork unitOfWork,
     IImageStorage imageStorage,
     IChatNotifier notifier) : IMessageService
@@ -32,6 +33,9 @@ public sealed class MessageService(
             throw new BadRequestException(
                 $"Message text must not exceed {ValidationLimits.MessageTextMaxLength} characters.");
         }
+        string? recipientFingerprint = null;
+        if (text is not null && !EnvelopeHeader.TryReadV2Recipient(text, out recipientFingerprint))
+            throw new BadRequestException("Message text must be a version 2 envelope.");
         if (!await users.ExistsAsync(receiverId, cancellationToken))
             throw new NotFoundException("Recipient not found.");
 
@@ -47,11 +51,23 @@ public sealed class MessageService(
             Text = text,
             ImageUrl = uploaded?.Url,
         };
-        messages.Add(message);
 
         try
         {
-            await unitOfWork.SaveChangesAsync(cancellationToken);
+            // The share lock keeps the recipient from replacing their identity key between the
+            // check and the insert.
+            await unitOfWork.ExecuteInTransactionAsync(async ct =>
+            {
+                if (recipientFingerprint is not null)
+                {
+                    var key = await prekeys.GetIdentityKeyForShareAsync(receiverId, ct);
+                    if (key is null || !string.Equals(IdentityFingerprint.Of(key), recipientFingerprint, StringComparison.Ordinal))
+                        throw new RecipientKeysChangedException();
+                }
+
+                messages.Add(message);
+                await unitOfWork.SaveChangesAsync(ct);
+            }, cancellationToken);
         }
         catch when (uploaded is not null)
         {

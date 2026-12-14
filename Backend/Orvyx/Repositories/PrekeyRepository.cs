@@ -43,6 +43,17 @@ public sealed class PrekeyRepository(AppDbContext dbContext) : IPrekeyRepository
         return rows is [var row] ? new OneTimePrekeyDto(row.KeyId, row.PublicKey) : null;
     }
 
+    public async Task<string?> GetIdentityKeyForShareAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var keys = await dbContext.Database.SqlQuery<string>($"""
+            SELECT identity_public_key AS "Value"
+            FROM orvyx.prekey_bundles
+            WHERE user_id = {userId}
+            FOR SHARE
+            """).ToListAsync(cancellationToken);
+        return keys.FirstOrDefault();
+    }
+
     public Task<int> CountUnconsumedAsync(Guid userId, CancellationToken cancellationToken) =>
         dbContext.OneTimePrekeys.CountAsync(o => o.Bundle.UserId == userId && !o.IsConsumed, cancellationToken);
 
