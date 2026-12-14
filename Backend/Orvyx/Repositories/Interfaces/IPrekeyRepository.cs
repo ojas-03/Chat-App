@@ -5,10 +5,13 @@ namespace Orvyx.Repositories.Interfaces;
 
 public interface IPrekeyRepository
 {
-    /// <summary>Tracked, without one-time prekeys.</summary>
+    /// <summary>Tracked, without one-time prekeys. Takes a row lock (FOR UPDATE); call inside a transaction.</summary>
     Task<PrekeyBundle?> GetBundleForUpdateAsync(Guid userId, CancellationToken cancellationToken);
 
     Task<PrekeyBundle?> GetBundleAsync(Guid userId, CancellationToken cancellationToken);
+
+    /// <summary>Deletes the bundle (and, by cascade, its one-time prekeys) on the next save.</summary>
+    void RemoveBundle(PrekeyBundle bundle);
 
     void AddBundle(PrekeyBundle bundle);
     void AddOneTimePrekeys(IEnumerable<OneTimePrekey> prekeys);

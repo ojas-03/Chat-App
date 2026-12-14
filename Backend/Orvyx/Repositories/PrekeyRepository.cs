@@ -8,8 +8,17 @@ namespace Orvyx.Repositories;
 
 public sealed class PrekeyRepository(AppDbContext dbContext) : IPrekeyRepository
 {
-    public Task<PrekeyBundle?> GetBundleForUpdateAsync(Guid userId, CancellationToken cancellationToken) =>
-        dbContext.PrekeyBundles.FirstOrDefaultAsync(b => b.UserId == userId, cancellationToken);
+    public async Task<PrekeyBundle?> GetBundleForUpdateAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        // FOR UPDATE makes upload and retire wait for each other and for the delivery gate's FOR SHARE.
+        // Not composable (no FirstOrDefault, which would wrap it in a subquery), so materialise it as-is.
+        var bundles = await dbContext.PrekeyBundles
+            .FromSqlInterpolated($"SELECT * FROM orvyx.prekey_bundles WHERE user_id = {userId} FOR UPDATE")
+            .ToListAsync(cancellationToken);
+        return bundles.FirstOrDefault();
+    }
+
+    public void RemoveBundle(PrekeyBundle bundle) => dbContext.PrekeyBundles.Remove(bundle);
 
     public Task<PrekeyBundle?> GetBundleAsync(Guid userId, CancellationToken cancellationToken) =>
         dbContext.PrekeyBundles.AsNoTracking().FirstOrDefaultAsync(b => b.UserId == userId, cancellationToken);

@@ -25,6 +25,19 @@ public sealed class KeysController(IKeyService keyService) : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Retires the caller's bundle if its identity fingerprint matches (sign-out). Always 204.</summary>
+    [HttpDelete("bundle")]
+    [ProducesResponseType(StatusCodes.Status204NoContent)]
+    [ProducesResponseType<ValidationProblemDetails>(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> RetireBundle([FromQuery] string? fingerprint, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(fingerprint))
+            throw new BadRequestException("A fingerprint is required.");
+
+        await keyService.RetireBundleAsync(User.GetUserId(), fingerprint, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>Fetches a user's bundle to start an X3DH session. Consumes one of their one-time prekeys.</summary>
     [HttpGet("bundle/{userId:guid}")]
     [EnableRateLimiting(RateLimitPolicies.PrekeyFetch)]
