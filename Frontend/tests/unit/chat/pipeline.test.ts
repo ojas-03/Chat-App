@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { ChatClient } from '@/core/chat/chatClient'
-import { ClientStoppedError, InvalidImageError } from '@/core/chat/pipeline'
+import { ApiError } from '@/core/api/http'
+import {
+  ClientStoppedError,
+  InvalidImageError,
+  RecipientKeysChangedError,
+} from '@/core/chat/pipeline'
 import { parseEnvelope, serializeEnvelope } from '@/core/crypto/envelope'
 import { KeyManager, StaleDeviceError } from '@/core/crypto/keyManager'
 import { randomBytes } from '@/core/crypto/primitives'
@@ -74,6 +79,8 @@ test('text sent by alice arrives decrypted at bob and is stored once despite the
   expect(atBob[0]!.ratchetKey).toMatch(/^[\w-]+:0$/)
   expect(bobAdded.map((m) => m.body)).toEqual(['hello bob'])
 
+  // Received messages sort by the sender's sentAt: a later reply needs a later clock.
+  world.clock += 1000
   await bob.pipeline.sendText(alice.user.id, 'hi alice')
   await world.settle()
   expect((await chat(alice, bob.user.id)).map((m) => [m.direction, m.body])).toEqual([
@@ -300,6 +307,7 @@ describe('stale device', () => {
 test('undecryptable message is stored as a visible placeholder', async () => {
   const [alice, bob] = await pair()
   const garbage = world.backend.post(alice.user.id, bob.user.id, 'not an envelope')
+  world.clock += 1000 // 'real one' sorts by its sentAt
   const sent = await alice.pipeline.sendText(bob.user.id, 'real one')
   await world.settle()
   // A fresh ratchet position: a tampered copy of an already-read one is just a duplicate.
@@ -587,4 +595,234 @@ test('a message from a partner with no session here asks once to restore encrypt
   atBob = await chat(newBob, aliceId)
   expect(atBob.at(-1)).toMatchObject({ kind: 'text', body: 'welcome back' })
   expect(atBob.filter((m) => m.body === notice)).toHaveLength(1)
+})
+
+describe('waiting sends', () => {
+  /**
+   * `client`'s user retires its keys (as on sign-out): the server rejects text for them. The
+   * returned function puts the same bundle back without telling anyone (no BundlePublished).
+   */
+  async function retire(client: ChatClient): Promise<() => void> {
+    const id = client.user.id
+    const saved = world.backend.keys.bundles.get(id)!
+    expect(await world.backend.retireBundle(id, await client.sessions.ownFingerprint())).toBe(true)
+    return () => void world.backend.keys.bundles.set(id, saved)
+  }
+
+  const statusOf = async (client: ChatClient, rows: StoredMessage[]) =>
+    Promise.all(rows.map(async (r) => (await client.stores.messages.get(r.localId))!.status))
+
+  test('recipient-keys-changed is recognised from REST and from the hub', () => {
+    const conflict = new ApiError(409, 'Conflict')
+    conflict.type = 'recipient-keys-changed'
+    const other = new ApiError(409, 'Conflict')
+    other.type = 'something-else'
+    expect(RecipientKeysChangedError.from(conflict)).toBeInstanceOf(RecipientKeysChangedError)
+    expect(
+      RecipientKeysChangedError.from(
+        new Error(
+          "An unexpected error occurred invoking 'SendMessage' on the server. HubException: recipient-keys-changed: x",
+        ),
+      ),
+    ).toBeInstanceOf(RecipientKeysChangedError)
+    expect(RecipientKeysChangedError.from(other)).toBeNull()
+    expect(RecipientKeysChangedError.from(new Error('Connection lost'))).toBeNull()
+    expect(RecipientKeysChangedError.from(new TypeError('Failed to fetch'))).toBeNull()
+  })
+
+  test('the hub rejects text that is not a v2 envelope with a plain error', async () => {
+    const [alice, bob] = await pair()
+    const err = await world.hubs
+      .get(alice.user.id)!
+      .sendMessage(bob.user.id, 'plain text')
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect(err).not.toBeInstanceOf(ApiError)
+    expect((err as Error).message).toBe('Message text must be a version 2 envelope.')
+  })
+
+  test('a send to a retired identity becomes waiting', async () => {
+    const [alice, bob] = await pair()
+    await alice.pipeline.sendText(bob.user.id, 'hello')
+    await world.settle()
+    await retire(bob)
+    const updates: StoredMessage[] = []
+    alice.on('messageUpdated', (m) => updates.push(m))
+    const onServer = world.backend.messages.length
+
+    world.clock += 1000
+    const row = await alice.pipeline.sendText(bob.user.id, 'are you there')
+    await world.settle()
+
+    expect(row).toMatchObject({
+      kind: 'text',
+      direction: 'out',
+      body: 'are you there',
+      status: 'waiting',
+      createdAt: new Date(world.clock).toISOString(),
+    })
+    expect(row.serverId).toBeUndefined()
+    expect(updates.map((m) => [m.localId, m.status])).toEqual([[row.localId, 'waiting']])
+    expect(await alice.stores.messages.get(row.localId)).toMatchObject({
+      status: 'waiting',
+      body: 'are you there',
+    })
+    expect((await alice.stores.messages.waiting(bob.user.id)).map((m) => m.localId)).toEqual([
+      row.localId,
+    ])
+    expect(world.backend.messages).toHaveLength(onServer)
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello'])
+  })
+
+  test('waiting text is delivered after the partner publishes a new bundle', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+
+    // Bob signs out: his keys are retired and his browser wiped.
+    await retire(bob)
+    await bob.signOutAndWipe()
+    world.clock += 1000
+    const waiting = await alice.pipeline.sendText(bobId, 'while you were away')
+    expect(waiting.status).toBe('waiting')
+
+    // He signs in again later: a new bundle is published to alice, who sends it now.
+    world.clock += 10 * 60 * 1000
+    const newBob = await world.start('bob')
+    await world.settle()
+
+    const row = (await alice.stores.messages.get(waiting.localId))!
+    expect(row).toMatchObject({ status: 'sent', createdAt: waiting.createdAt })
+    const server = world.backend.messages.find((m) => m.id === row.serverId)!
+    expect(server.createdAt).not.toBe(waiting.createdAt)
+    expect(parseEnvelope(server.text!).to).toBe(await newBob.sessions.ownFingerprint())
+    expect(await chat(newBob, alice.user.id)).toContainEqual(
+      expect.objectContaining({
+        serverId: server.id,
+        kind: 'text',
+        body: 'while you were away',
+        createdAt: waiting.createdAt,
+      }),
+    )
+    expect(await alice.stores.messages.waiting()).toEqual([])
+  })
+
+  test('retryWaiting keeps order and stops at the first rejection', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    const rows: StoredMessage[] = []
+    for (const body of ['one', 'two', 'three']) {
+      world.clock += 1000
+      rows.push(await alice.pipeline.sendText(bobId, body))
+    }
+    expect(rows.map((r) => r.status)).toEqual(['waiting', 'waiting', 'waiting'])
+    restore()
+    world.clock += 60_000
+
+    const hub = world.hubs.get(alice.user.id)!
+    const real = hub.sendMessage.bind(hub)
+    const send = vi
+      .spyOn(hub, 'sendMessage')
+      .mockImplementationOnce(real)
+      .mockImplementationOnce(async () => {
+        throw new Error('HubException: recipient-keys-changed: not yet')
+      })
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(await statusOf(alice, rows)).toEqual(['sent', 'waiting', 'waiting'])
+
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+    expect(await statusOf(alice, rows)).toEqual(['sent', 'sent', 'sent'])
+
+    const atAlice = await Promise.all(rows.map((r) => alice.stores.messages.get(r.localId)))
+    // The original times are kept; the server got them oldest first.
+    expect(atAlice.map((m) => m!.createdAt)).toEqual(rows.map((r) => r.createdAt))
+    expect(world.backend.messages.slice(-3).map((m) => m.id)).toEqual(
+      atAlice.map((m) => m!.serverId),
+    )
+    const atBob = (await chat(bob, alice.user.id)).filter((m) => m.body !== 'hello')
+    expect(atBob.map((m) => [m.body, m.createdAt])).toEqual(rows.map((r) => [r.body, r.createdAt]))
+  })
+
+  test('retryWaiting runs once at a time per partner', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    const rows = [
+      await alice.pipeline.sendText(bobId, 'one'),
+      await alice.pipeline.sendText(bobId, 'two'),
+    ]
+    restore()
+    const restart = vi.spyOn(alice.sessions, 'restartSession')
+
+    await Promise.all([alice.pipeline.retryWaiting(bobId), alice.pipeline.retryWaiting(bobId)])
+    await world.settle()
+
+    expect(await statusOf(alice, rows)).toEqual(['sent', 'sent'])
+    expect(world.backend.messages.filter((m) => m.senderId === alice.user.id)).toHaveLength(3)
+    // The second call waited for the first and found nothing left to send.
+    expect(restart).toHaveBeenCalledOnce()
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello', 'one', 'two'])
+  })
+
+  test('sync retries waiting messages', async () => {
+    const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    await alice.pipeline.sendText(bobId, 'hello')
+    await world.settle()
+    const restore = await retire(bob)
+    const waiting = await alice.pipeline.sendText(bobId, 'queued')
+    expect(waiting.status).toBe('waiting')
+    restore()
+
+    await alice.sync()
+    await world.settle()
+
+    expect(await statusOf(alice, [waiting])).toEqual(['sent'])
+    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['hello', 'queued'])
+  })
+
+  test('a future sentAt is ignored', async () => {
+    const [alice, bob] = await pair()
+    const aliceId = alice.user.id
+    const bobId = bob.user.id
+    const past = new Date(world.clock - 60_000).toISOString()
+    const future = new Date(world.clock + 60 * 60 * 1000).toISOString()
+    const posted: [string, string][] = []
+    for (const [body, sentAt] of [
+      ['from the past', past],
+      ['from the future', future],
+      ['not a date', 'yesterday'],
+    ] as const) {
+      const envelope = await alice.sessions.encrypt(bobId, { type: 'text', body, sentAt })
+      posted.push([body, world.backend.post(aliceId, bobId, envelope).createdAt])
+    }
+    await world.settle()
+
+    expect((await chat(bob, aliceId)).map((m) => [m.body, m.createdAt])).toEqual([
+      ['from the past', past],
+      ['from the future', posted[1]![1]],
+      ['not a date', posted[2]![1]],
+    ])
+  })
+
+  test('every outgoing payload carries sentAt', async () => {
+    const [alice, bob] = await pair()
+    const decrypt = vi.spyOn(bob.sessions, 'decrypt')
+    const sent = await alice.pipeline.sendText(bob.user.id, 'stamped')
+    await world.settle()
+    const local = (await chat(alice, bob.user.id))[0]!
+    expect(local.localId).toBe(sent.localId)
+    const d = await decrypt.mock.results[0]!.value
+    expect(d.payload).toMatchObject({ body: 'stamped', sentAt: expect.any(String) })
+    expect(Date.parse(d.payload.sentAt)).toBeLessThanOrEqual(Date.parse(sent.createdAt))
+  })
 })

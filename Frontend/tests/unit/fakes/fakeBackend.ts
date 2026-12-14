@@ -29,7 +29,8 @@ const newestFirst = (a: Row, b: Row) => b.at - a.at || (a.id < b.id ? 1 : a.id >
 /**
  * In-memory users, messages, keys and hub mirroring the backend: newest-first keyset paging,
  * `ReceiveMessage` to both parties' devices (before the sender's result), presence for partners,
- * and `IdentityKeyChanged` to partners when a new identity is uploaded.
+ * `IdentityKeyChanged` to partners when a new identity is uploaded, and `BundlePublished` to
+ * partners when a bundle is created or its identity changes.
  */
 export class FakeBackend {
   readonly keys = new FakeKeyServer()
@@ -86,11 +87,10 @@ export class FakeBackend {
         uploadBundle: async (req) => {
           const before = this.keys.bundles.get(userId)?.identityPublicKey
           await keys.uploadBundle(req)
-          if (before !== undefined && before !== req.identityPublicKey) {
-            for (const hub of this.hubsOf(this.partnersOf(userId))) {
-              hub.emit('identityKeyChanged', userId)
-            }
-          }
+          if (before === req.identityPublicKey) return
+          const partners = this.hubsOf(this.partnersOf(userId))
+          if (before !== undefined) for (const h of partners) h.emit('identityKeyChanged', userId)
+          for (const h of partners) h.emit('bundlePublished', userId)
         },
       },
     }
@@ -111,6 +111,11 @@ export class FakeBackend {
     const dto = this.store(senderId, receiverId, text, imageUrl, at)
     this.deliver(dto, 'now')
     return dto
+  }
+
+  /** `DELETE /api/keys/bundle?fingerprint=…` by `userId` (a sign-out retiring its keys). */
+  retireBundle(userId: string, fingerprint: string): Promise<boolean> {
+    return this.keys.retire(userId, fingerprint)
   }
 
   /** Resolves once every queued `ReceiveMessage` has been pushed. */
@@ -232,6 +237,7 @@ export class FakeBackend {
         err.type = 'recipient-keys-changed'
         throw err
       }
+      if (e instanceof NotVersion2) throw new ApiError(400, 'Bad Request', e.message)
       throw e
     }
     return this.post(userId, receiverId, msg.text ?? null, imageUrl)
@@ -250,7 +256,7 @@ export class FakeBackend {
     } catch {
       // Not an envelope.
     }
-    if (to === undefined) throw new ApiError(400, 'Text must be an encrypted message.')
+    if (to === undefined) throw new NotVersion2()
     const bundle = this.keys.bundles.get(receiverId)
     const current = bundle && (await identityFingerprint(b64u.decode(bundle.identityPublicKey)))
     if (to !== current) throw new RecipientKeysChanged()
@@ -316,6 +322,12 @@ class RecipientKeysChanged extends Error {
   }
 }
 
+class NotVersion2 extends Error {
+  constructor() {
+    super('Message text must be a version 2 envelope.')
+  }
+}
+
 const iso = (ms: number) => new Date(ms).toISOString()
 
 export class FakeHub implements ChatHub {
@@ -356,7 +368,9 @@ export class FakeHub implements ChatHub {
     try {
       await this.backend.gate(receiverId, text)
     } catch (e) {
+      // The hub reports both as plain HubExceptions.
       if (e instanceof RecipientKeysChanged) throw new Error(`recipient-keys-changed: ${e.message}`)
+      if (e instanceof NotVersion2) throw new Error(e.message)
       throw e
     }
     const dto = this.backend.store(this.userId, receiverId, text, null)

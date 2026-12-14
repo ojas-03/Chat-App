@@ -314,7 +314,12 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
       const rows = await db.messages.where('status').equals('waiting').toArray()
       const mine =
         partnerId === undefined ? rows : rows.filter((r) => r.conversationId === partnerId)
-      mine.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+      // By instant: server and local ISO strings differ in fraction digits, so strings mis-sort.
+      mine.sort(
+        (a, b) =>
+          Date.parse(a.createdAt) - Date.parse(b.createdAt) ||
+          (a.localId < b.localId ? -1 : a.localId > b.localId ? 1 : 0),
+      )
       return Promise.all(mine.map(fromRow))
     },
     async partnersWithWaiting() {

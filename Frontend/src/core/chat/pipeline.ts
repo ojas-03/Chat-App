@@ -1,5 +1,6 @@
+import { ApiError } from '../api/http'
 import type { MessageDto } from '../api/types'
-import { assertWithinLimit } from '../crypto/envelope'
+import { assertWithinLimit, type Payload } from '../crypto/envelope'
 import { DuplicateMessageError } from '../crypto/ratchet'
 import { NoSessionError, StaleDeviceError, type SessionManager } from '../crypto/sessionManager'
 import type { Emitter } from '../events'
@@ -46,9 +47,34 @@ export class ClientStoppedError extends Error {
   }
 }
 
+/**
+ * The server refused a message because it was not encrypted for the recipient's current identity:
+ * they retired their keys (signed out) or have new ones. It waits until they publish a bundle.
+ */
+export class RecipientKeysChangedError extends Error {
+  constructor(message = "The recipient's keys have changed") {
+    super(message)
+    this.name = 'RecipientKeysChangedError'
+  }
+
+  /** REST: 409 with problem type `recipient-keys-changed`; hub: a HubException naming it. */
+  static from(e: unknown): RecipientKeysChangedError | null {
+    if (e instanceof RecipientKeysChangedError) return e
+    if (e instanceof ApiError) {
+      return e.status === 409 && e.type === 'recipient-keys-changed'
+        ? new RecipientKeysChangedError(e.message)
+        : null
+    }
+    if (e instanceof Error && e.message.includes('recipient-keys-changed:')) {
+      return new RecipientKeysChangedError(e.message)
+    }
+    return null
+  }
+}
+
 export type PipelineDeps = {
   stores: Pick<Stores, 'messages' | 'prepare' | 'commit'>
-  sessions: Pick<SessionManager, 'encrypt' | 'decrypt'>
+  sessions: Pick<SessionManager, 'encrypt' | 'decrypt' | 'restartSession'>
   hub: Pick<ChatHub, 'sendMessage'>
   /** `POST /api/messages/{receiverId}` (multipart). */
   sendImageRest(receiverId: string, msg: { text?: string; image?: Blob }): Promise<MessageDto>
@@ -68,6 +94,17 @@ const convLock = (partnerId: string) => 'conv:' + partnerId
 const ignore = () => {}
 
 /**
+ * Where a received message sorts: the sender's `sentAt` (a waiting message keeps its original
+ * time), unless it is not a date or later than the server's time for the message.
+ */
+function orderTime(sentAt: string | undefined, serverAt: string): string {
+  if (sentAt === undefined) return serverAt
+  const t = Date.parse(sentAt)
+  if (Number.isNaN(t) || t > Date.parse(serverAt)) return serverAt
+  return new Date(t).toISOString()
+}
+
+/**
  * Send, receive and retry. Store writes for a conversation run under its `conv:` lock; network
  * calls run outside it, except the image upload. The lock is taken before SessionManager's
  * `session:` lock, never inside it. A decrypted message is stored in the same transaction as the
@@ -80,7 +117,11 @@ export class MessagePipeline {
   private readonly inFlight = new Set<string>()
   /** Public calls in progress; `close` waits for them. */
   private readonly work = new Set<Promise<void>>()
+  /** `retryWaiting` runs per partner; `again` asks it for one more pass. */
+  private readonly retrying = new Map<string, { again: boolean; done: Promise<void> }>()
   private closed = false
+  /** The last local timestamp handed out (ms). */
+  private lastLocalTime = -Infinity
 
   constructor(private readonly deps: PipelineDeps) {
     this.cutoff = deps.keysCreatedAt - KEY_CREATION_SKEW_MS
@@ -88,7 +129,7 @@ export class MessagePipeline {
 
   /**
    * Encrypts and stores the message as *sending* in one transaction, then sends it; resolves
-   * (never throws) on hub failure.
+   * (never throws) on hub failure: *failed*, or *waiting* when the recipient's keys changed.
    */
   sendText(partnerId: string, body: string): Promise<StoredMessage> {
     return this.run(async () => {
@@ -102,11 +143,12 @@ export class MessagePipeline {
         status: 'sending',
         createdAt: this.nowIso(),
       }
+      const payload: Payload = { type: 'text', body, sentAt: row.createdAt }
       // A new row nobody else can know yet, so no conversation lock; in flight before it is
       // stored, so `failOrphans` leaves it alone.
       this.inFlight.add(row.localId)
       try {
-        await this.deps.sessions.encrypt(partnerId, { type: 'text', body }, async (writes, e) => {
+        await this.deps.sessions.encrypt(partnerId, payload, async (writes, e) => {
           row.envelope = e.envelope
           await this.commitWith(writes, row)
         })
@@ -136,6 +178,35 @@ export class MessagePipeline {
   }
 
   /**
+   * Sends the partner's *waiting* messages, oldest first, in a fresh session (the old one was
+   * for keys the partner retired): each is re-encrypted with its original time as `sentAt` and
+   * keeps its `createdAt`. Stops at the first one that fails (keys still not there, offline);
+   * those stay waiting. One run per partner at a time: a call during a run joins it and makes it
+   * look once more. Resolves when done, also when a message could not be sent.
+   */
+  retryWaiting(partnerId: string): Promise<void> {
+    const running = this.retrying.get(partnerId)
+    if (running) {
+      running.again = true
+      return running.done
+    }
+    if (this.closed) return Promise.reject(new ClientStoppedError())
+    const state = { again: false, done: Promise.resolve() }
+    state.done = this.run(async () => {
+      try {
+        do {
+          state.again = false
+          await this.retryWaitingOnce(partnerId)
+        } while (state.again && !this.closed)
+      } finally {
+        this.retrying.delete(partnerId)
+      }
+    })
+    this.retrying.set(partnerId, state)
+    return state.done
+  }
+
+  /**
    * Uploads an image (and the encrypted caption) and stores it once the server has it. The upload
    * runs inside the conversation lock so the echo finds the stored id. Failures throw; nothing is
    * stored and there is no retry.
@@ -153,7 +224,11 @@ export class MessagePipeline {
       let envelope: string | undefined
       if (body !== undefined) {
         assertWithinLimit(body)
-        envelope = await this.deps.sessions.encrypt(partnerId, { type: 'text', body })
+        envelope = await this.deps.sessions.encrypt(partnerId, {
+          type: 'text',
+          body,
+          sentAt: this.nowIso(),
+        })
       }
       return this.locked(partnerId, async () => {
         const dto = await this.deps.sendImageRest(partnerId, { text: envelope, image: file })
@@ -226,10 +301,12 @@ export class MessagePipeline {
     const { localId, conversationId: partnerId } = row
     try {
       let dto: MessageDto | null = null
+      let keysChanged = false
       try {
-        dto = await this.deps.hub.sendMessage(partnerId, row.envelope!)
-      } catch {
-        // Marked failed below; the user can retry.
+        dto = await this.transmit(partnerId, row.envelope!)
+      } catch (e) {
+        // Marked failed below (the user can retry), or waiting for the partner's new keys.
+        keysChanged = e instanceof RecipientKeysChangedError
       }
       return await this.locked(partnerId, async () => {
         const current = await this.deps.stores.messages.get(localId)
@@ -240,11 +317,59 @@ export class MessagePipeline {
           return this.patch(current, { serverId: dto.id, status: 'sent', createdAt: dto.createdAt })
         }
         if (current.status !== 'sending') return current
+        // A waiting message is encrypted afresh when it is sent: the envelope is of no use.
+        if (keysChanged) return this.patch(current, { status: 'waiting', envelope: undefined })
         return this.patch(current, { status: 'failed' })
       })
     } finally {
       this.inFlight.delete(localId)
     }
+  }
+
+  /** Hub send; a rejection for the recipient's keys becomes `RecipientKeysChangedError`. */
+  private async transmit(partnerId: string, text: string): Promise<MessageDto> {
+    try {
+      return await this.deps.hub.sendMessage(partnerId, text)
+    } catch (e) {
+      throw RecipientKeysChangedError.from(e) ?? e
+    }
+  }
+
+  private async retryWaitingOnce(partnerId: string): Promise<void> {
+    const rows = await this.deps.stores.messages.waiting(partnerId)
+    if (rows.length === 0) return
+    // The current session (if any) is for the identity that rejected them.
+    await this.deps.sessions.restartSession(partnerId)
+    for (const row of rows) {
+      const sent = await this.locked(partnerId, () => this.sendWaiting(row.localId))
+      if (!sent) return
+    }
+  }
+
+  /**
+   * Call inside the conversation lock (the echo then finds the stored id). False when the message
+   * could not be sent and still waits.
+   */
+  private async sendWaiting(localId: string): Promise<boolean> {
+    const current = await this.deps.stores.messages.get(localId)
+    if (current?.status !== 'waiting') return true
+    const { conversationId: partnerId, body, createdAt } = current
+    let envelope: string
+    let dto: MessageDto
+    try {
+      envelope = await this.deps.sessions.encrypt(partnerId, {
+        type: 'text',
+        body: body ?? '',
+        sentAt: createdAt,
+      })
+      dto = await this.transmit(partnerId, envelope)
+    } catch {
+      // Keys still retired, no bundle yet, offline: the next trigger tries again.
+      return false
+    }
+    // createdAt stays: the message keeps its place at both ends.
+    await this.patch(current, { serverId: dto.id, status: 'sent', envelope })
+    return true
   }
 
   /** Own message from another device, the echo, or sync: match it to a pending local one. */
@@ -294,6 +419,7 @@ export class MessagePipeline {
         if (d.payload) {
           row.body = d.payload.body
           if (!isImage) row.kind = 'text'
+          row.createdAt = orderTime(d.payload.sentAt, dto.createdAt)
         }
         row.ratchetKey = d.ratchetKey
         await this.commitWith(writes, row)
@@ -388,7 +514,9 @@ export class MessagePipeline {
     return next
   }
 
+  /** Strictly increasing: the receiver orders by `sentAt`, so two sends must never tie. */
   private nowIso(): string {
-    return new Date(this.deps.now()).toISOString()
+    this.lastLocalTime = Math.max(this.deps.now(), this.lastLocalTime + 1)
+    return new Date(this.lastLocalTime).toISOString()
   }
 }

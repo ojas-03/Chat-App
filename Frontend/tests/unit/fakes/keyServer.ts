@@ -1,6 +1,9 @@
+import type { Api } from '@/core/api/endpoints'
 import { ApiError } from '@/core/api/http'
 import type { OneTimePrekeyDto, PrekeyBundleDto, UploadBundleRequest } from '@/core/api/types'
+import { identityFingerprint } from '@/core/crypto/fingerprint'
 import type { KeysApi } from '@/core/crypto/keyManager'
+import { b64u } from '@/core/encoding'
 
 type StoredBundle = Omit<PrekeyBundleDto, 'oneTimePrekey'> & {
   oneTimePrekeys: OneTimePrekeyDto[]
@@ -20,8 +23,9 @@ export class FakeKeyServer {
   /** Number of upcoming bundle fetches that fail as if offline. */
   failFetches = 0
 
-  api(userId: string): KeysApi {
+  api(userId: string): KeysApi & Pick<Api['keys'], 'retireBundle'> {
     return {
+      retireBundle: async (fingerprint) => void (await this.retire(userId, fingerprint)),
       uploadBundle: async (req) => this.upload(userId, req),
       fetchBundle: async (target) => {
         if (this.failFetches > 0) {
@@ -33,6 +37,18 @@ export class FakeKeyServer {
       },
       prekeyCount: async () => ({ remainingCount: this.remaining(userId) }),
     }
+  }
+
+  /**
+   * `DELETE /api/keys/bundle?fingerprint=…`: removes the bundle and its one-time prekeys only when
+   * the stored identity has this fingerprint (otherwise nothing). True when it removed one.
+   */
+  async retire(userId: string, fingerprint: string): Promise<boolean> {
+    const b = this.bundles.get(userId)
+    if (!b) return false
+    if ((await identityFingerprint(b64u.decode(b.identityPublicKey))) !== fingerprint) return false
+    this.bundles.delete(userId)
+    return true
   }
 
   remaining(userId: string): number {

@@ -149,8 +149,8 @@ export class ChatClient extends Emitter<ChatEvents> {
   }
 
   /**
-   * Tops up prekeys, syncs and queries partner presence. Single-flight: a call while one runs
-   * makes it run once more and shares its promise. Never rejects.
+   * Tops up prekeys, syncs, queries partner presence and retries waiting sends. Single-flight: a
+   * call while one runs makes it run once more and shares its promise. Never rejects.
    */
   sync(): Promise<void> {
     if (this.syncing) {
@@ -234,6 +234,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       hub.on('userOnline', (id) => this.setPresence(id, true)),
       hub.on('userOffline', (id) => this.setPresence(id, false)),
       hub.on('identityKeyChanged', (id) => this.track(sessions.resetSession(id))),
+      hub.on('bundlePublished', (id) => this.track(this.pipeline.retryWaiting(id))),
       hub.on('reconnecting', () => this.setConnection('reconnecting')),
       hub.on('reconnected', () => {
         this.setConnection('connected')
@@ -299,6 +300,10 @@ export class ChatClient extends Emitter<ChatEvents> {
         await this.pipeline.failOrphans()
       }
       await this.queryPresence(conversations.map((c) => c.user.id))
+      // A partner may have published new keys while this device was away.
+      for (const id of await this.stores.messages.partnersWithWaiting()) {
+        await this.pipeline.retryWaiting(id)
+      }
     } catch {
       // Offline or stopped: the next (re)connect syncs again.
     }

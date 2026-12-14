@@ -401,6 +401,28 @@ describe('schema version 2', () => {
     expect((await stores.messages.waiting('p1')).map((m) => m.localId)).toEqual(['c', 'a'])
   })
 
+  test('waiting sorts by instant, not by string, when ISO precision differs', async () => {
+    // Server times have up to 7 fraction digits (or none); local ones have 3.
+    const times: [string, string][] = [
+      ['w4', '2026-01-01T00:00:00.500Z'],
+      ['w1', '2026-01-01T00:00:00Z'],
+      ['w3', '2026-01-01T00:00:00.5000000Z'],
+      ['w2', '2026-01-01T00:00:00.4999999Z'],
+    ]
+    for (const [localId, createdAt] of times) {
+      await stores.messages.add(
+        msg({ localId, conversationId: 'p1', status: 'waiting', createdAt }),
+      )
+    }
+    // w3 and w4 are the same instant: ties go by localId.
+    expect((await stores.messages.waiting('p1')).map((m) => m.localId)).toEqual([
+      'w1',
+      'w2',
+      'w3',
+      'w4',
+    ])
+  })
+
   test('partnersWithWaiting lists distinct conversation ids', async () => {
     await stores.messages.add(msg({ localId: 'a', conversationId: 'p1', status: 'waiting' }))
     await stores.messages.add(msg({ localId: 'b', conversationId: 'p1', status: 'waiting' }))

@@ -143,4 +143,13 @@ describe('createApi', () => {
     expect(form.get('text')).toBe('hi')
     expect(form.get('image')).toBeInstanceOf(Blob)
   })
+
+  test('retireBundle deletes the bundle for one fingerprint', async () => {
+    const { f, client } = setup(({ url }) =>
+      url === '/api/auth/refresh' ? json(authBody()) : new Response(null, { status: 204 }),
+    )
+    await createApi(client).keys.retireBundle('ab-c_d')
+    const call = f.calls.find((c) => c.init.method === 'DELETE')!
+    expect(call.url).toBe('/api/keys/bundle?fingerprint=ab-c_d')
+  })
 })

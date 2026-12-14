@@ -52,6 +52,9 @@ export function createApi(client: ApiClient) {
         }
       },
       prekeyCount: () => client.request<PrekeyCountDto>('GET', '/api/keys/prekey-count'),
+      /** Removes this account's bundle only if its identity has `fingerprint` (else a no-op). */
+      retireBundle: (fingerprint: string) =>
+        client.request<void>('DELETE', `/api/keys/bundle${qs({ fingerprint })}`),
     },
   }
 }
