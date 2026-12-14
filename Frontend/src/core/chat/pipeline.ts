@@ -101,8 +101,8 @@ const convLock = (partnerId: string) => 'conv:' + partnerId
 const ignore = () => {}
 
 /**
- * Where a received message sorts: the sender's `sentAt` (a waiting message keeps its original
- * time), unless it is not a date or later than the server's time for the message.
+ * Where a received message sorts: the server's time, or for a resent message (the only kind with
+ * `sentAt`) its original time, unless that is not a date or later than the server's time.
  */
 function orderTime(sentAt: string | undefined, serverAt: string): string {
   if (sentAt === undefined) return serverAt
@@ -152,7 +152,8 @@ export class MessagePipeline {
         status: 'sending',
         createdAt: this.nowIso(),
       }
-      const payload: Payload = { type: 'text', body, sentAt: row.createdAt }
+      // No sentAt on a first send: the receiver orders it by server time.
+      const payload: Payload = { type: 'text', body }
       // A new row nobody else can know yet, so no conversation lock; in flight before it is
       // stored, so `failOrphans` leaves it alone.
       this.inFlight.add(row.localId)
@@ -243,11 +244,7 @@ export class MessagePipeline {
       let noBundle = false
       if (body !== undefined) {
         try {
-          envelope = await this.deps.sessions.encrypt(partnerId, {
-            type: 'text',
-            body,
-            sentAt: createdAt,
-          })
+          envelope = await this.deps.sessions.encrypt(partnerId, { type: 'text', body })
         } catch (e) {
           // The partner has no keys now (signed out): the captioned image waits with its URL.
           if (!(e instanceof NoBundleError)) throw e
@@ -579,7 +576,10 @@ export class MessagePipeline {
     return next
   }
 
-  /** Strictly increasing: the receiver orders by `sentAt`, so two sends must never tie. */
+  /**
+   * Strictly increasing: a waiting message is resent with this time as `sentAt`, which the
+   * receiver orders by, so two of them must never tie.
+   */
   private nowIso(): string {
     this.lastLocalTime = Math.max(this.deps.now(), this.lastLocalTime + 1)
     return new Date(this.lastLocalTime).toISOString()

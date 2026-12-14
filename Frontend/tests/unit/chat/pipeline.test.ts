@@ -79,8 +79,6 @@ test('text sent by alice arrives decrypted at bob and is stored once despite the
   expect(atBob[0]!.ratchetKey).toMatch(/^[\w-]+:0$/)
   expect(bobAdded.map((m) => m.body)).toEqual(['hello bob'])
 
-  // Received messages sort by the sender's sentAt: a later reply needs a later clock.
-  world.clock += 1000
   await bob.pipeline.sendText(alice.user.id, 'hi alice')
   await world.settle()
   expect((await chat(alice, bob.user.id)).map((m) => [m.direction, m.body])).toEqual([
@@ -307,7 +305,6 @@ describe('stale device', () => {
 test('undecryptable message is stored as a visible placeholder', async () => {
   const [alice, bob] = await pair()
   const garbage = world.backend.post(alice.user.id, bob.user.id, 'not an envelope')
-  world.clock += 1000 // 'real one' sorts by its sentAt
   const sent = await alice.pipeline.sendText(bob.user.id, 'real one')
   await world.settle()
   // A fresh ratchet position: a tampered copy of an already-read one is just a duplicate.
@@ -1021,15 +1018,51 @@ describe('waiting sends', () => {
     })
   })
 
-  test('every outgoing payload carries sentAt', async () => {
+  test('only resent payloads carry sentAt', async () => {
     const [alice, bob] = await pair()
+    const bobId = bob.user.id
+    const png = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' })
     const decrypt = vi.spyOn(bob.sessions, 'decrypt')
-    const sent = await alice.pipeline.sendText(bob.user.id, 'stamped')
+    await alice.pipeline.sendText(bobId, 'first')
+    await alice.pipeline.sendImage(bobId, png, 'caption')
     await world.settle()
-    const local = (await chat(alice, bob.user.id))[0]!
-    expect(local.localId).toBe(sent.localId)
-    const d = await decrypt.mock.results[0]!.value
-    expect(d.payload).toMatchObject({ body: 'stamped', sentAt: expect.any(String) })
-    expect(Date.parse(d.payload.sentAt)).toBeLessThanOrEqual(Date.parse(sent.createdAt))
+    const restore = await retire(bob)
+    world.clock += 1000
+    const waiting = await alice.pipeline.sendText(bobId, 'resent')
+    restore()
+    world.clock += 60_000
+    await alice.pipeline.retryWaiting(bobId)
+    await world.settle()
+
+    const payloads = await Promise.all(
+      decrypt.mock.results.map(async (r) => (await r.value).payload),
+    )
+    expect(payloads).toEqual([
+      { type: 'text', body: 'first' },
+      { type: 'text', body: 'caption' },
+      { type: 'text', body: 'resent', sentAt: waiting.createdAt },
+    ])
+  })
+
+  test('a fast reply is ordered by server time, not by a lagging sender clock', async () => {
+    const alice = await world.start('alice')
+    // Bob's estimate of server time runs 2 s behind.
+    const bob = await world.start('bob', { serverNow: () => world.clock - 2000 })
+    await world.settle()
+
+    await alice.pipeline.sendText(bob.user.id, 'question')
+    await world.settle()
+    world.clock += 100
+    await bob.pipeline.sendText(alice.user.id, 'answer')
+    await world.settle()
+
+    for (const [client, partner] of [
+      [alice, bob],
+      [bob, alice],
+    ] as const) {
+      const rows = await chat(client, partner.user.id)
+      expect(rows.map((m) => m.body)).toEqual(['question', 'answer'])
+      expect(rows.map((m) => m.createdAt)).toEqual(world.backend.messages.map((m) => m.createdAt))
+    }
   })
 })
