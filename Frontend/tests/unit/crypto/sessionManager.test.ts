@@ -16,6 +16,7 @@ import {
   StaleDeviceError,
 } from '@/core/crypto/sessionManager'
 import { InvalidSignatureError } from '@/core/crypto/x3dh'
+import { identityFingerprint } from '@/core/crypto/fingerprint'
 import { b64u } from '@/core/encoding'
 import { deleteUserDatabase, openUserDatabase } from '@/core/storage/db'
 import { Sealer } from '@/core/storage/sealing'
@@ -218,6 +219,41 @@ describe('establishing sessions', () => {
     await expect(alice.sm.encrypt(bob.id, text('x'))).rejects.toBeInstanceOf(InvalidSignatureError)
     expect(await alice.stores.sessions.get(bob.id)).toBeUndefined()
     expect(await alice.stores.identities.get(bob.id)).toBeUndefined()
+  })
+})
+
+describe('envelope v2', () => {
+  test('encrypt addresses the partner by identity fingerprint', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    const expected = await identityFingerprint(b64u.decode(bob.identity))
+
+    const first = await alice.sm.encrypt(bob.id, text('hi'))
+    expect(parseEnvelope(first)).toMatchObject({ v: 2, to: expected })
+    expect(alice.sm.recipientOf(first)).toBe(expected)
+    await bob.sm.decrypt(alice.id, first)
+    const reply = await bob.sm.encrypt(alice.id, text('yo'))
+    expect(bob.sm.recipientOf(reply)).toBe(await alice.sm.ownFingerprint())
+    expect(await alice.sm.ownFingerprint()).toBe(
+      await identityFingerprint(b64u.decode(alice.identity)),
+    )
+    expect(alice.sm.recipientOf('not json')).toBeUndefined()
+  })
+
+  test('restartSession keeps the identity, emits nothing, and the next encrypt is a new X3DH', async () => {
+    const alice = await party('alice')
+    const bob = await party('bob')
+    await send(alice, bob, 'one')
+    await alice.sm.restartSession(bob.id)
+    expect(await alice.stores.sessions.get(bob.id)).toBeUndefined()
+    expect(await alice.stores.identities.get(bob.id)).toEqual({
+      identityKey: bob.identity,
+      verified: false,
+    })
+    const env = await alice.sm.encrypt(bob.id, text('two'))
+    expect(parseEnvelope(env).t).toBe('prekey')
+    expect(alice.events.identityChanged).toEqual([])
+    expect((await bob.sm.decrypt(alice.id, env)).payload).toEqual(text('two'))
   })
 })
 

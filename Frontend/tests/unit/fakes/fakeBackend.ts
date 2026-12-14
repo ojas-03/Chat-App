@@ -1,6 +1,9 @@
 import { ApiError } from '@/core/api/http'
 import type { ConversationDto, MessageDto, Paged, UserSummary } from '@/core/api/types'
 import { ChatClient, type ChatApi, type ChatClientOptions } from '@/core/chat/chatClient'
+import { parseEnvelope } from '@/core/crypto/envelope'
+import { identityFingerprint } from '@/core/crypto/fingerprint'
+import { b64u } from '@/core/encoding'
 import { Emitter } from '@/core/events'
 import type { ChatHub, ChatHubEvents } from '@/core/realtime/chatHub'
 import { deleteUserDatabase } from '@/core/storage/db'
@@ -221,7 +224,36 @@ export class FakeBackend {
       if (!IMAGE_TYPES.has(msg.image.type)) throw new ApiError(400, 'Unsupported image type')
       imageUrl = `https://images.test/${this.seq + 1}.img`
     }
+    try {
+      await this.gate(receiverId, msg.text ?? null)
+    } catch (e) {
+      if (e instanceof RecipientKeysChanged) {
+        const err = new ApiError(409, 'Conflict', e.message)
+        err.type = 'recipient-keys-changed'
+        throw err
+      }
+      throw e
+    }
     return this.post(userId, receiverId, msg.text ?? null, imageUrl)
+  }
+
+  /**
+   * MessageService's delivery gate: text must be an envelope v2 addressed to the fingerprint of
+   * the receiver's current identity key. Image-only sends are not gated.
+   */
+  async gate(receiverId: string, text: string | null): Promise<void> {
+    if (text === null || text.trim() === '') return
+    let to: string | undefined
+    try {
+      const env = parseEnvelope(text)
+      if (env.v === 2) to = env.to
+    } catch {
+      // Not an envelope.
+    }
+    if (to === undefined) throw new ApiError(400, 'Text must be an encrypted message.')
+    const bundle = this.keys.bundles.get(receiverId)
+    const current = bundle && (await identityFingerprint(b64u.decode(bundle.identityPublicKey)))
+    if (to !== current) throw new RecipientKeysChanged()
   }
 
   private page(
@@ -278,6 +310,12 @@ export class FakeBackend {
   }
 }
 
+class RecipientKeysChanged extends Error {
+  constructor() {
+    super("The recipient's keys have changed. Fetch their new keys and try again.")
+  }
+}
+
 const iso = (ms: number) => new Date(ms).toISOString()
 
 export class FakeHub implements ChatHub {
@@ -314,6 +352,12 @@ export class FakeHub implements ChatHub {
     if (this.backend.failHubSends > 0) {
       this.backend.failHubSends -= 1
       throw new Error('Connection lost')
+    }
+    try {
+      await this.backend.gate(receiverId, text)
+    } catch (e) {
+      if (e instanceof RecipientKeysChanged) throw new Error(`recipient-keys-changed: ${e.message}`)
+      throw e
     }
     const dto = this.backend.store(this.userId, receiverId, text, null)
     this.backend.deliver(dto, this.backend.echo === 'first' ? 'now' : 'later')

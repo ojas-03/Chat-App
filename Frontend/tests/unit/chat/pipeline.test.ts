@@ -561,16 +561,17 @@ test('a message from a partner with no session here asks once to restore encrypt
   await bob.pipeline.sendText(aliceId, 'hi')
   await world.settle()
 
-  // Bob moves to a new browser while alice is offline: she never hears IdentityKeyChanged.
+  // Bob wipes his browser; alice writes before he registers new keys (the server still holds
+  // his old key, so the delivery gate accepts), then he comes back as a new device.
   await world.stop(alice)
   await bob.signOutAndWipe()
   world.clock += 1000
-  const newBob = await world.start('bob')
   const aliceBack = await world.start('alice')
-  await world.settle()
-
   for (const body of ['one', 'two', 'three']) await aliceBack.pipeline.sendText(bobId, body)
   await world.settle()
+  const newBob = await world.start('bob')
+  await world.settle()
+
   const notice = 'Send a message to Alice to restore encryption'
   let atBob = await chat(newBob, aliceId)
   expect(atBob.filter((m) => m.kind === 'undecryptable')).toHaveLength(3)

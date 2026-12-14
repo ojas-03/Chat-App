@@ -5,6 +5,8 @@ export class ApiError extends Error {
   status: number
   title: string
   detail?: string
+  /** ProblemDetails `type`, e.g. `recipient-keys-changed`. */
+  type?: string
   errors?: Record<string, string[]>
   /** Seconds, from the Retry-After header (429). */
   retryAfter?: number
@@ -33,6 +35,7 @@ export async function readError(res: Response): Promise<ApiError> {
     problem.detail,
     problem.errors,
   )
+  if (problem.type) err.type = problem.type
   const retry = Number(res.headers.get('Retry-After'))
   if (res.headers.get('Retry-After') && Number.isFinite(retry)) err.retryAfter = retry
   return err

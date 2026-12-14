@@ -17,6 +17,7 @@ import {
   type Payload,
   type X3dhHeader,
 } from './envelope'
+import { identityFingerprint } from './fingerprint'
 import { StaleDeviceError, type KeyManager, type KeysApi } from './keyManager'
 import { DecryptError, type KeyPair } from './primitives'
 import {
@@ -136,6 +137,27 @@ export class SessionManager extends Emitter<Events> {
     this.emit('identityChanged', partnerId)
   }
 
+  /** Drops only the session (the stored identity stays); the next encrypt runs a fresh X3DH. */
+  async restartSession(partnerId: string): Promise<void> {
+    await withLock(sessionLock(partnerId), () =>
+      this.stores.commit([this.stores.prepare.deleteSession(partnerId)]),
+    )
+  }
+
+  /** The recipient fingerprint a v2 envelope was addressed to; undefined for v1 or non-envelopes. */
+  recipientOf(envelopeText: string): string | undefined {
+    try {
+      return parseEnvelope(envelopeText).to
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The fingerprint of this device's identity key, as partners address it. */
+  async ownFingerprint(): Promise<string> {
+    return identityFingerprint((await this.keyManager.identity()).publicKey)
+  }
+
   /** Side-effect free (apart from fetching a bundle): the envelope and the session to save. */
   private async seal(partnerId: string, payload: Payload): Promise<Encrypted> {
     const existing = await this.stores.sessions.get(partnerId)
@@ -143,9 +165,10 @@ export class SessionManager extends Emitter<Events> {
     const out = await ratchetEncrypt(record.active, encodePayload(payload))
     const h = { dh: b64u.encode(out.header.dh), pn: out.header.pn, n: out.header.n }
     const c = b64u.encode(out.ciphertext)
+    const to = await identityFingerprint(b64u.decode(record.partnerIdentityKey))
     const envelope: Envelope = record.pendingPrekey
-      ? { v: 1, t: 'prekey', x3dh: record.pendingPrekey, h, c }
-      : { v: 1, t: 'msg', h, c }
+      ? { v: 2, to, t: 'prekey', x3dh: record.pendingPrekey, h, c }
+      : { v: 2, to, t: 'msg', h, c }
     const trust = existing ? { identityChanged: false } : await this.trust(partnerId, record)
     return {
       partnerId,

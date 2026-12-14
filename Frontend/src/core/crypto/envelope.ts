@@ -4,16 +4,26 @@ import { b64u, utf8 } from '../encoding'
 
 export type X3dhHeader = { ik: string; ek: string; spk: number; opk?: number; rik: string }
 export type Envelope = {
-  v: 1
+  v: 1 | 2
+  /** Recipient identity fingerprint; required when `v === 2`. */
+  to?: string
   t: 'prekey' | 'msg'
   x3dh?: X3dhHeader
   h: { dh: string; pn: number; n: number }
   c: string
 }
-export type Payload = { type: 'text'; body: string }
+export type Payload = {
+  type: 'text'
+  body: string
+  sentAt?: string
+  imageUrl?: string
+  resendOf?: string
+}
 
 export const MAX_PLAINTEXT_BYTES = 6000
 const UINT32_MAX = 0xffffffff
+const PAD_BLOCK = 256
+const FINGERPRINT_BYTES = 16
 
 export class InvalidEnvelopeError extends Error {
   constructor(message = 'Invalid message envelope') {
@@ -63,6 +73,17 @@ function prekeyId(v: unknown): number {
   return v
 }
 
+function fingerprint(v: unknown): string {
+  if (b64uBytes(v).length !== FINGERPRINT_BYTES) throw new InvalidEnvelopeError()
+  return v as string
+}
+
+function optionalString(v: unknown): string | undefined {
+  if (v === undefined) return undefined
+  if (typeof v !== 'string') throw new InvalidEnvelopeError()
+  return v
+}
+
 export function parseEnvelope(text: string): Envelope {
   let raw: unknown
   try {
@@ -70,12 +91,16 @@ export function parseEnvelope(text: string): Envelope {
   } catch {
     throw new InvalidEnvelopeError()
   }
-  if (!isObject(raw) || raw.v !== 1 || !isObject(raw.h)) throw new InvalidEnvelopeError()
+  if (!isObject(raw) || (raw.v !== 1 && raw.v !== 2) || !isObject(raw.h)) {
+    throw new InvalidEnvelopeError()
+  }
+  const v = raw.v
+  const head: { v: 1 | 2; to?: string } = v === 2 ? { v, to: fingerprint(raw.to) } : { v }
   if (raw.t !== 'prekey' && raw.t !== 'msg') throw new InvalidEnvelopeError()
   const h = { dh: key32(raw.h.dh), pn: uint32(raw.h.pn), n: uint32(raw.h.n) }
   b64uBytes(raw.c)
   const c = raw.c as string
-  if (raw.t === 'msg') return { v: 1, t: 'msg', h, c }
+  if (raw.t === 'msg') return { ...head, t: 'msg', h, c }
 
   const x = raw.x3dh
   if (!isObject(x)) throw new InvalidEnvelopeError()
@@ -86,11 +111,17 @@ export function parseEnvelope(text: string): Envelope {
     rik: key32(x.rik),
   }
   if (x.opk !== undefined) x3dh.opk = prekeyId(x.opk)
-  return { v: 1, t: 'prekey', x3dh, h, c }
+  return { ...head, t: 'prekey', x3dh, h, c }
 }
 
 export function encodePayload(p: Payload): Uint8Array {
-  return utf8.encode(JSON.stringify(p))
+  const bytes = utf8.encode(JSON.stringify(p))
+  // Trailing spaces are valid JSON whitespace, so decoding needs no change.
+  const out = new Uint8Array(Math.max(1, Math.ceil(bytes.length / PAD_BLOCK)) * PAD_BLOCK).fill(
+    0x20,
+  )
+  out.set(bytes)
+  return out
 }
 
 export function decodePayload(b: Uint8Array): Payload {
@@ -103,7 +134,14 @@ export function decodePayload(b: Uint8Array): Payload {
   if (!isObject(raw) || raw.type !== 'text' || typeof raw.body !== 'string') {
     throw new InvalidEnvelopeError()
   }
-  return { type: 'text', body: raw.body }
+  const out: Payload = { type: 'text', body: raw.body }
+  const sentAt = optionalString(raw.sentAt)
+  const imageUrl = optionalString(raw.imageUrl)
+  const resendOf = optionalString(raw.resendOf)
+  if (sentAt !== undefined) out.sentAt = sentAt
+  if (imageUrl !== undefined) out.imageUrl = imageUrl
+  if (resendOf !== undefined) out.resendOf = resendOf
+  return out
 }
 
 /** UTF-8 byte length of the body as encoded inside the payload JSON (escapes count). */

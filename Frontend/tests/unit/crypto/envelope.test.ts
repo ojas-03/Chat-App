@@ -25,10 +25,13 @@ function prekeyEnvelope(opk?: number): Envelope {
   }
 }
 
+const TO = b64u.encode(new Uint8Array(16).fill(9))
+
 function maxEnvelope(): Envelope {
   const ct = new Uint8Array(encodePayload({ type: 'text', body: 'a'.repeat(6000) }).length + 16)
   return {
-    v: 1,
+    v: 2,
+    to: TO,
     t: 'prekey',
     x3dh: { ik: key(1), ek: key(2), spk: 2147483647, opk: 2147483647, rik: key(3) },
     h: { dh: key(4), pn: 4294967295, n: 4294967295 },
@@ -57,7 +60,10 @@ describe('envelope', () => {
     ['non-JSON', 'not json'],
     ['non-object JSON', '42'],
     ['null', 'null'],
-    ['v 2', mutate((e) => (e.v = 2))],
+    ['v 3', mutate((e) => (e.v = 3))],
+    ['v 2 without to', mutate((e) => (e.v = 2))],
+    ['v 2 with to of wrong length', mutate((e) => ((e.v = 2), (e.to = key(1))))],
+    ['v 2 with to not a string', mutate((e) => ((e.v = 2), (e.to = 5)))],
     ['unknown t', mutate((e) => (e.t = 'other'))],
     ['prekey without x3dh', mutate((e) => delete e.x3dh)],
     ['missing h', mutate((e) => delete e.h)],
@@ -92,12 +98,45 @@ describe('envelope', () => {
     expect(parseEnvelope(s).t).toBe('msg')
   })
 
+  test('v2 round-trips with to; v1 still parses', () => {
+    const v2 = { ...prekeyEnvelope(5), v: 2 as const, to: TO }
+    expect(parseEnvelope(serializeEnvelope(v2))).toEqual(v2)
+    const parsedV1 = parseEnvelope(serializeEnvelope(prekeyEnvelope(5)))
+    expect(parsedV1.v).toBe(1)
+    expect(parsedV1.to).toBeUndefined()
+    const v2msg: Envelope = { v: 2, t: 'msg', to: TO, h: { dh: key(4), pn: 2, n: 3 }, c: 'AAEC' }
+    expect(parseEnvelope(serializeEnvelope(v2msg))).toEqual(v2msg)
+  })
+
   test('a maximal prekey envelope fits the backend 10,000-char limit', () => {
     expect(serializeEnvelope(maxEnvelope()).length).toBeLessThanOrEqual(10_000)
   })
 })
 
 describe('payload', () => {
+  test('is padded with spaces to a multiple of 256 bytes and decodes unchanged', () => {
+    for (const body of ['', 'hi', 'x'.repeat(300), '😀'.repeat(100)]) {
+      const p = { type: 'text' as const, body }
+      const bytes = encodePayload(p)
+      expect(bytes.length % 256).toBe(0)
+      expect(bytes.length).toBeGreaterThan(0)
+      expect(decodePayload(bytes)).toEqual(p)
+    }
+  })
+
+  test('keeps the optional fields and ignores unknown ones', () => {
+    const p = {
+      type: 'text' as const,
+      body: 'b',
+      sentAt: '2026-01-01T00:00:00.000Z',
+      imageUrl: 'u',
+      resendOf: 'id',
+    }
+    expect(decodePayload(encodePayload(p))).toEqual(p)
+    const raw = new TextEncoder().encode('{"type":"text","body":"b","extra":1}')
+    expect(decodePayload(raw)).toEqual({ type: 'text', body: 'b' })
+  })
+
   test('round-trips', () => {
     const p = { type: 'text' as const, body: 'héllo 😀\n' }
     expect(decodePayload(encodePayload(p))).toEqual(p)
@@ -115,6 +154,18 @@ describe('payload', () => {
 })
 
 describe('size limit', () => {
+  test('largest envelope fits the server limit', () => {
+    const payload = {
+      type: 'text' as const,
+      body: '😀'.repeat(1500),
+      sentAt: '2026-12-14T10:20:30.123Z',
+      resendOf: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+    }
+    const ct = new Uint8Array(encodePayload(payload).length + 16)
+    const e: Envelope = { ...maxEnvelope(), c: b64u.encode(ct) }
+    expect(serializeEnvelope(e).length).toBeLessThanOrEqual(10_000)
+  })
+
   test('counts UTF-8 bytes', () => {
     expect(MAX_PLAINTEXT_BYTES).toBe(6000)
     expect(() => assertWithinLimit('😀'.repeat(1500))).not.toThrow()
