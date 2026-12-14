@@ -114,6 +114,11 @@ All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `n
 | GET | `/api/messages/resend-requests` | ✓ | `{toFulfil: [{messageId, requesterId}], unavailable: [messageId]}`: requests to answer as sender, and the caller's requests marked unavailable or older than 30 days
 | POST | `/api/messages/resend-requests/{messageId}/unavailable` | ✓ | Sender cannot resend it → 204 (404 unless the caller is the sender)
 | DELETE | `/api/messages/resend-requests/{messageId}` | ✓ | Sender (fulfilled) or requester (no longer needed) → 204; 404 for anyone else
+| GET | `/api/backup` | ✓ | `{keyCheck, recordCount}` of the caller's encrypted history backup, or 404 |
+| PUT | `/api/backup` | ✓ | `{keyCheck}` (16 bytes, base64url) → 204; creates the backup, or replaces its key check and deletes every record in one transaction |
+| DELETE | `/api/backup` | ✓ | Deletes the backup and its records → 204 |
+| POST | `/api/backup/records` | ✓ | `{records: [base64url]}` (1-100, each 28 B-16 KiB decoded: IV + AES-GCM ciphertext) → 204; 404 without a backup; 400 for invalid base64url or sizes |
+| GET | `/api/backup/records?after={id}&limit={1-500}` | ✓ | `{items: [{id, ciphertext}], nextAfter}` ascending by id; pass `nextAfter` as `after` until it is null (limit defaults to 500) |
 | GET | `/health/live`, `/health/ready` | – | Liveness / database readiness |
 
 ### Authentication
@@ -146,7 +151,7 @@ string for WebSockets).
 
 ### Rate limits (per window, default 1 minute)
 
-Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Resend requests: 600 per user (a separate budget, exempt from the global limit). Everything else: 300 per user (or IP).
+Auth endpoints: 10 per IP. Prekey fetch: 30 per user. Resend requests: 600 per user, backup: 600 per user (separate budgets, exempt from the global limit). Everything else: 300 per user (or IP).
 Exceeding returns 429 with `Retry-After`. Configure under `RateLimiting`.
 
 ## Known limits before multi-instance deployment

@@ -287,6 +287,60 @@
             "header": [],
             "url": { "raw": "{{baseUrl}}/api/messages/resend-requests/{{messageId}}", "host": ["{{baseUrl}}"], "path": ["api", "messages", "resend-requests", "{{messageId}}"] }
           }
+        },
+        {
+          "name": "Backup: get status (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "200 {keyCheck, recordCount}, or 404 when no backup exists.",
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
+          }
+        },
+        {
+          "name": "Backup: create or reset (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "keyCheck is 16 bytes, base64url without padding. Replaces the key check and deletes every record.",
+            "method": "PUT",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"keyCheck\": \"AAAAAAAAAAAAAAAAAAAAAA\"\n}" },
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
+          }
+        },
+        {
+          "name": "Backup: upload records (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "1-100 base64url records, each 28 bytes to 16 KiB decoded. 404 without a backup.",
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"records\": [\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]\n}" },
+            "url": { "raw": "{{baseUrl}}/api/backup/records", "host": ["{{baseUrl}}"], "path": ["api", "backup", "records"] }
+          }
+        },
+        {
+          "name": "Backup: list records (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "description": "Ascending by id. Pass nextAfter back as after until it is null.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/backup/records?after=0&limit=500", "host": ["{{baseUrl}}"], "path": ["api", "backup", "records"],
+              "query": [{ "key": "after", "value": "0" }, { "key": "limit", "value": "500" }]
+            }
+          }
+        },
+        {
+          "name": "Backup: delete (Alice)",
+          "request": {
+            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{aliceToken}}", "type": "string" }] },
+            "method": "DELETE",
+            "header": [],
+            "url": { "raw": "{{baseUrl}}/api/backup", "host": ["{{baseUrl}}"], "path": ["api", "backup"] }
+          }
         }
       ]
     },
