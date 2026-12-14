@@ -37,7 +37,7 @@ public sealed class GlobalExceptionHandler(
         {
             HttpContext = httpContext,
             Exception = exception,
-            ProblemDetails = { Status = status, Title = title, Detail = detail },
+            ProblemDetails = { Status = status, Title = title, Detail = detail, Type = (exception as AppException)?.ProblemType },
         });
     }
 }

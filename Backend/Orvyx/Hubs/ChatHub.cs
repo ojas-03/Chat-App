@@ -7,8 +7,8 @@ using Microsoft.AspNetCore.SignalR;
 namespace Orvyx.Hubs;
 
 /// <summary>
-/// Real-time channel. Clients send text messages here; images go through
-/// POST /api/messages/{receiverId} (multipart) and are pushed to clients the same way.
+/// Real-time channel. Clients send messages here; images are uploaded first through
+/// POST /api/messages/images and sent by URL.
 /// </summary>
 [Authorize]
 public sealed class ChatHub(IPresenceTracker presenceTracker, IMessageService messageService) : Hub<IChatClient>
@@ -41,9 +41,9 @@ public sealed class ChatHub(IPresenceTracker presenceTracker, IMessageService me
         await base.OnDisconnectedAsync(exception);
     }
 
-    /// <summary>Sends a text message. Returns the stored message; it is also pushed via ReceiveMessage.</summary>
-    public Task<MessageResponse> SendMessage(Guid receiverId, string? text) =>
-        messageService.SendAsync(Context.User!.GetUserId(), receiverId, text, image: null, Context.ConnectionAborted);
+    /// <summary>Sends a message (text, an uploaded image URL, or both). Returns the stored message; it is also pushed via ReceiveMessage.</summary>
+    public Task<MessageResponse> SendMessage(Guid receiverId, string? text, string? imageUrl) =>
+        messageService.SendAsync(Context.User!.GetUserId(), receiverId, text, imageUrl, Context.ConnectionAborted);
 
     /// <summary>Returns which of the given users are online. Only chat partners' presence is visible.</summary>
     public async Task<IReadOnlyList<Guid>> GetOnlineUsers(Guid[] userIds)

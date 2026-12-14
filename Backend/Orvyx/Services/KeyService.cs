@@ -22,6 +22,7 @@ public sealed class KeyService(
             throw new BadRequestException("One-time prekey ids must be unique.");
 
         var identityChanged = false;
+        var bundleCreated = false;
 
         try
         {
@@ -41,6 +42,7 @@ public sealed class KeyService(
                         SignedPrekeyId = request.SignedPrekeyId,
                     };
                     prekeys.AddBundle(bundle);
+                    bundleCreated = true;
                 }
                 else
                 {
@@ -77,12 +79,46 @@ public sealed class KeyService(
             throw new ConflictException("The prekey bundle was modified concurrently. Please retry.", ex);
         }
 
-        if (identityChanged)
+        if (identityChanged || bundleCreated)
         {
-            logger.LogInformation("User {UserId} published a new identity key", userId);
-            var partners = await messageService.GetConversationPartnerIdsAsync(userId, cancellationToken);
-            await notifier.IdentityKeyChangedAsync(userId, partners.ToList());
+            var partners = (await messageService.GetConversationPartnerIdsAsync(userId, cancellationToken)).ToList();
+            if (identityChanged)
+            {
+                logger.LogInformation("User {UserId} published a new identity key", userId);
+                await notifier.IdentityKeyChangedAsync(userId, partners);
+            }
+
+            await notifier.BundlePublishedAsync(userId, partners);
         }
+    }
+
+    public async Task RetireBundleAsync(Guid userId, string fingerprint, CancellationToken cancellationToken)
+    {
+        await unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var bundle = await prekeys.GetBundleForUpdateAsync(userId, ct);
+            if (bundle is null)
+                return;
+
+            bool matches;
+            try
+            {
+                matches = string.Equals(
+                    IdentityFingerprint.Of(bundle.IdentityPublicKey), fingerprint, StringComparison.Ordinal);
+            }
+            catch (FormatException)
+            {
+                matches = false;
+            }
+
+            if (!matches)
+                return;
+
+            await prekeys.DeleteOneTimePrekeysAsync(bundle.Id, ct);
+            prekeys.RemoveBundle(bundle);
+            await unitOfWork.SaveChangesAsync(ct);
+            logger.LogInformation("User {UserId} retired their prekey bundle", userId);
+        }, cancellationToken);
     }
 
     public async Task<PrekeyBundleResponse> FetchBundleAsync(Guid targetUserId, CancellationToken cancellationToken)

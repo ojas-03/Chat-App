@@ -18,7 +18,7 @@ public sealed class HubExceptionFilter(ILogger<HubExceptionFilter> logger) : IHu
         }
         catch (AppException ex)
         {
-            throw new HubException(ex.Message);
+            throw new HubException(ex.ProblemType is null ? ex.Message : $"{ex.ProblemType}: {ex.Message}");
         }
         catch (Exception ex) when (ex is not HubException)
         {

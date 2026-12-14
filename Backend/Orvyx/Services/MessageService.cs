@@ -1,4 +1,6 @@
+using Microsoft.Extensions.Options;
 using Orvyx.Common;
+using Orvyx.Configuration;
 using Orvyx.Models;
 using Orvyx.Models.DTOs;
 using Orvyx.Models.Entities;
@@ -10,34 +12,42 @@ namespace Orvyx.Services;
 public sealed class MessageService(
     IMessageRepository messages,
     IUserRepository users,
+    IPrekeyRepository prekeys,
     IUnitOfWork unitOfWork,
-    IImageStorage imageStorage,
+    IOptions<CloudinaryOptions> cloudinary,
     IChatNotifier notifier) : IMessageService
 {
     /// <summary>Upper bound on partners notified about presence or key changes.</summary>
     private const int MaxPartners = 1000;
 
     public async Task<MessageResponse> SendAsync(
-        Guid senderId, Guid receiverId, string? text, IFormFile? image, CancellationToken cancellationToken)
+        Guid senderId, Guid receiverId, string? text, string? imageUrl, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(text))
             text = null;
+        imageUrl = string.IsNullOrWhiteSpace(imageUrl) ? null : imageUrl.Trim();
 
         if (senderId == receiverId)
             throw new BadRequestException("You cannot send a message to yourself.");
-        if (text is null && image is null)
+        if (text is null && imageUrl is null)
             throw new BadRequestException("A message must contain text or an image.");
         if (text?.Length > ValidationLimits.MessageTextMaxLength)
         {
             throw new BadRequestException(
                 $"Message text must not exceed {ValidationLimits.MessageTextMaxLength} characters.");
         }
+        if (imageUrl is not null
+            && (imageUrl.Length > ValidationLimits.UrlMaxLength
+                || !MessageImageUrls.BelongsTo(imageUrl, cloudinary.Value.CloudName, cloudinary.Value.RootFolder, senderId)))
+        {
+            throw new BadRequestException("Image URL is not one of your uploaded message images.");
+        }
+        string? recipientFingerprint = null;
+        if (text is not null && !EnvelopeHeader.TryReadV2Recipient(text, out recipientFingerprint))
+            throw new BadRequestException("Message text must be a version 2 envelope.");
         if (!await users.ExistsAsync(receiverId, cancellationToken))
             throw new NotFoundException("Recipient not found.");
 
-        var uploaded = image is null
-            ? null
-            : await imageStorage.UploadAsync(image, ImageFolders.Messages, cancellationToken);
 
         var message = new Message
         {
@@ -45,20 +55,23 @@ public sealed class MessageService(
             SenderId = senderId,
             ReceiverId = receiverId,
             Text = text,
-            ImageUrl = uploaded?.Url,
+            ImageUrl = imageUrl,
         };
-        messages.Add(message);
 
-        try
+        // The share lock keeps the recipient from replacing their identity key between the
+        // check and the insert.
+        await unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-        }
-        catch when (uploaded is not null)
-        {
-            await imageStorage.TryDeleteAsync(uploaded.PublicId, CancellationToken.None);
-            throw;
-        }
+            if (recipientFingerprint is not null)
+            {
+                var key = await prekeys.GetIdentityKeyForShareAsync(receiverId, ct);
+                if (key is null || !string.Equals(IdentityFingerprint.Of(key), recipientFingerprint, StringComparison.Ordinal))
+                    throw new RecipientKeysChangedException();
+            }
 
+            messages.Add(message);
+            await unitOfWork.SaveChangesAsync(ct);
+        }, cancellationToken);
         var response = message.ToResponse();
         await notifier.MessageCreatedAsync(response);
         return response;

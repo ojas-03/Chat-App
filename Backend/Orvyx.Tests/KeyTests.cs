@@ -52,7 +52,8 @@ public sealed class KeyTests(OrvyxFactory factory)
     {
         var owner = await factory.RegisterAsync();
         var partner = await factory.RegisterAsync();
-        await partner.SendTextAsync(owner.Id, "hi");
+        var ownerFp = await owner.PublishBundleAsync();
+        await partner.SendTextAsync(owner.Id, V2(ownerFp));
         await Upload(owner, "identity-old", [1, 2, 3]);
 
         await using var partnerHub = await factory.ConnectHubAsync(partner);
@@ -65,6 +66,101 @@ public sealed class KeyTests(OrvyxFactory factory)
         Assert.Equal(owner.Id, await changed.Task.WithTimeout());
         var count = await owner.Client.GetFromJsonAsync<PrekeyCountResponse>("/api/keys/prekey-count", Ct);
         Assert.Equal(2, count!.RemainingCount);
+    }
+
+    [Fact]
+    public async Task Retire_with_matching_fingerprint_deletes_bundle()
+    {
+        var owner = await factory.RegisterAsync();
+        var other = await factory.RegisterAsync();
+        var fp = await owner.PublishBundleAsync();
+
+        var response = await owner.Client.DeleteAsync($"/api/keys/bundle?fingerprint={Uri.EscapeDataString(fp)}", Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var fetch = await other.Client.GetAsync($"/api/keys/bundle/{owner.Id}", Ct);
+        Assert.Equal(HttpStatusCode.NotFound, fetch.StatusCode);
+    }
+
+    [Fact]
+    public async Task Retire_with_other_fingerprint_keeps_bundle()
+    {
+        var owner = await factory.RegisterAsync();
+        var other = await factory.RegisterAsync();
+        await owner.PublishBundleAsync();
+
+        var response = await owner.Client.DeleteAsync("/api/keys/bundle?fingerprint=not-my-fingerprint", Ct);
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        var fetch = await other.Client.GetAsync($"/api/keys/bundle/{owner.Id}", Ct);
+        Assert.Equal(HttpStatusCode.OK, fetch.StatusCode);
+    }
+
+    [Fact]
+    public async Task Retire_without_fingerprint_is_rejected()
+    {
+        var owner = await factory.RegisterAsync();
+        var response = await owner.Client.DeleteAsync("/api/keys/bundle", Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Send_after_retire_is_rejected()
+    {
+        var owner = await factory.RegisterAsync();
+        var sender = await factory.RegisterAsync();
+        var fp = await owner.PublishBundleAsync();
+        Assert.Equal(HttpStatusCode.Created, (await sender.SendTextAsync(owner.Id, V2(fp))).StatusCode);
+
+        await owner.Client.DeleteAsync($"/api/keys/bundle?fingerprint={Uri.EscapeDataString(fp)}", Ct);
+
+        var response = await sender.SendTextAsync(owner.Id, V2(fp));
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task New_bundle_after_retire_pushes_BundlePublished()
+    {
+        var owner = await factory.RegisterAsync();
+        var partner = await factory.RegisterAsync();
+        var fp = await owner.PublishBundleAsync();
+        await partner.SendTextAsync(owner.Id, V2(fp));
+        await owner.Client.DeleteAsync($"/api/keys/bundle?fingerprint={Uri.EscapeDataString(fp)}", Ct);
+
+        await using var partnerHub = await factory.ConnectHubAsync(partner);
+        var published = new TaskCompletionSource<Guid>();
+        partnerHub.On<Guid>("BundlePublished", id => published.TrySetResult(id));
+
+        await owner.PublishBundleAsync();
+
+        Assert.Equal(owner.Id, await published.Task.WithTimeout());
+    }
+
+    [Fact]
+    public async Task Bundle_upload_with_same_identity_does_not_push_BundlePublished()
+    {
+        var owner = await factory.RegisterAsync();
+        var partner = await factory.RegisterAsync();
+        var fp = await owner.PublishBundleAsync();
+        await partner.SendTextAsync(owner.Id, V2(fp));
+
+        await using var partnerHub = await factory.ConnectHubAsync(partner);
+        var publishedCount = 0;
+        partnerHub.On<Guid>("BundlePublished", _ => Interlocked.Increment(ref publishedCount));
+        var changed = new TaskCompletionSource<int>();
+        partnerHub.On<Guid>("IdentityKeyChanged", _ => changed.TrySetResult(Volatile.Read(ref publishedCount)));
+
+        // Same identity, new signed prekey and replenished one-time prekeys.
+        var current = (await partner.Client.GetFromJsonAsync<PrekeyBundleResponse>($"/api/keys/bundle/{owner.Id}", Ct))!;
+        var same = await owner.Client.PostAsJsonAsync("/api/keys/bundle", new UploadPrekeyBundleRequest(
+            current.IdentityPublicKey, "signed-prekey-2", "signature", 2,
+            [new OneTimePrekeyDto(5, "otp-5")]), Ct);
+        Assert.Equal(HttpStatusCode.NoContent, same.StatusCode);
+
+        // A real identity change pushes IdentityKeyChanged before BundlePublished on the same
+        // connection, so the count seen at that moment covers only the same-identity upload.
+        await owner.PublishBundleAsync();
+        Assert.Equal(0, await changed.Task.WithTimeout());
     }
 
     [Fact]

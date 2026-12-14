@@ -39,4 +39,21 @@ public sealed class SignalRChatNotifier(
             logger.LogWarning(ex, "Identity-key change notification for user {UserId} failed", userId);
         }
     }
+
+    public async Task BundlePublishedAsync(Guid userId, IReadOnlyCollection<Guid> recipients)
+    {
+        if (recipients.Count == 0)
+            return;
+
+        try
+        {
+            await hubContext.Clients
+                .Users(recipients.Select(id => id.ToString()).ToList())
+                .BundlePublished(userId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Bundle-published notification for user {UserId} failed", userId);
+        }
+    }
 }

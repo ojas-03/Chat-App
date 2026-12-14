@@ -3,13 +3,14 @@ using Orvyx.Common;
 
 namespace Orvyx.Models.DTOs;
 
-/// <summary>multipart/form-data body for POST /api/messages/{receiverId}. Text, image, or both.</summary>
+/// <summary>multipart/form-data body for POST /api/messages/{receiverId}. Text, an uploaded image URL, or both.</summary>
 public sealed class SendMessageForm
 {
     [StringLength(ValidationLimits.MessageTextMaxLength)]
     public string? Text { get; init; }
 
-    public IFormFile? Image { get; init; }
+    [StringLength(ValidationLimits.UrlMaxLength)]
+    public string? ImageUrl { get; init; }
 }
 
 public sealed record MessageResponse(
@@ -29,3 +30,5 @@ public sealed record ConversationResponse(
 public sealed record PagedResponse<T>(
     IReadOnlyList<T> Items,
     string? NextCursor);
+
+public sealed record UploadedImageResponse(string Url);

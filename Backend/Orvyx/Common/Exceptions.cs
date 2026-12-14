@@ -10,6 +10,9 @@ public abstract class AppException(string message, Exception? innerException = n
 {
     public abstract int StatusCode { get; }
     public abstract string Title { get; }
+
+    /// <summary>Machine-readable code clients can branch on; becomes the ProblemDetails type.</summary>
+    public virtual string? ProblemType => null;
 }
 
 public sealed class BadRequestException(string message) : AppException(message)
@@ -48,4 +51,11 @@ public sealed class ServiceUnavailableException(string message) : AppException(m
 {
     public override int StatusCode => StatusCodes.Status503ServiceUnavailable;
     public override string Title => "Service Unavailable";
+}
+
+/// <summary>The recipient's identity key is not the one the message was encrypted for.</summary>
+public sealed class RecipientKeysChangedException()
+    : ConflictException("The recipient's keys have changed. Fetch their new keys and try again.")
+{
+    public override string? ProblemType => "recipient-keys-changed";
 }

@@ -15,27 +15,104 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
-
-        Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(alice.Id, "hi me")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await alice.SendTextAsync(Guid.NewGuid(), "hi?")).StatusCode);
+        var fp = await bob.PublishBundleAsync();
+        Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(alice.Id, V2(fp))).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await alice.SendTextAsync(Guid.NewGuid(), V2(fp))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, null)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, "   ")).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await alice.SendTextAsync(bob.Id, new string('x', 10_001))).StatusCode);
-        Assert.Equal(HttpStatusCode.Created, (await alice.SendTextAsync(bob.Id, "hello")).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await alice.SendTextAsync(bob.Id, V2(fp))).StatusCode);
     }
 
     [Fact]
-    public async Task Image_uploads_reject_non_images_and_report_unconfigured_storage()
+    public async Task Image_upload_endpoint_rejects_non_images_and_reports_unconfigured_storage()
+    {
+        var alice = await factory.RegisterAsync();
+
+        var text = await alice.Client.PostAsync("/api/messages/images", ImageForm("text/plain"), Ct);
+        Assert.Equal(HttpStatusCode.BadRequest, text.StatusCode);
+
+        // No Cloudinary credentials in the test environment: a clear 503 rather than a crash.
+        var png = await alice.Client.PostAsync("/api/messages/images", ImageForm("image/png"), Ct);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, png.StatusCode);
+    }
+
+    [Fact]
+    public async Task Image_url_from_another_user_is_400()
+    {
+        var alice = await factory.RegisterAsync();
+        var bob = await factory.RegisterAsync();
+        var other = await factory.RegisterAsync();
+
+        var response = await alice.SendAsync(bob.Id, null, ImageUrl(other.Id));
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var tooLong = await alice.SendAsync(bob.Id, null, ImageUrl(alice.Id) + new string('a', 2100));
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+    }
+
+    [Fact]
+    public async Task Image_only_message_by_url_is_not_gated()
+    {
+        var alice = await factory.RegisterAsync();
+        var bob = await factory.RegisterAsync(); // no bundle published
+
+        var response = await alice.SendAsync(bob.Id, null, ImageUrl(alice.Id));
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var message = (await response.Content.ReadFromJsonAsync<MessageResponse>(Ct))!;
+        Assert.Equal(ImageUrl(alice.Id), message.ImageUrl);
+        Assert.Null(message.Text);
+    }
+
+    [Fact]
+    public async Task Captioned_image_is_gated_like_text()
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
 
-        var text = await alice.Client.PostAsync($"/api/messages/{bob.Id}", ImageForm("text/plain"), Ct);
-        Assert.Equal(HttpStatusCode.BadRequest, text.StatusCode);
+        var noBundle = await alice.SendAsync(bob.Id, V2("AAAAAAAAAAAAAAAAAAAAAA"), ImageUrl(alice.Id));
+        Assert.Equal(HttpStatusCode.Conflict, noBundle.StatusCode);
 
-        // No Cloudinary credentials in the test environment: a clear 503 rather than a crash.
-        var png = await alice.Client.PostAsync($"/api/messages/{bob.Id}", ImageForm("image/png"), Ct);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, png.StatusCode);
+        var fp = await bob.PublishBundleAsync();
+        var ok = await alice.SendAsync(bob.Id, V2(fp), ImageUrl(alice.Id));
+        Assert.Equal(HttpStatusCode.Created, ok.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("https://example.com/demo/image/upload/orvyx/messages/{0}/a.png", false)]
+    [InlineData("http://res.cloudinary.com/demo/image/upload/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/orvyx/profile-pictures/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/other/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/evil/image/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/raw/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/../other/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/", false)]
+    [InlineData("https://res.cloudinary.com:8443/demo/image/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://user:pw@res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png", false)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/orvyx/messages/{0}/a.png", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{0}/a.png?x=1", true)]
+    [InlineData("https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{1}/a.png", true)]
+    public void Message_image_urls_must_belong_to_the_sender(string template, bool expected)
+    {
+        var sender = Guid.NewGuid();
+        var url = string.Format(template, sender, sender.ToString().ToUpperInvariant());
+        Assert.Equal(expected, Orvyx.Common.MessageImageUrls.BelongsTo(url, "demo", "orvyx", sender));
+        Assert.False(Orvyx.Common.MessageImageUrls.BelongsTo(url, "demo", "orvyx", Guid.NewGuid()));
+        Assert.False(Orvyx.Common.MessageImageUrls.BelongsTo(url, " ", "orvyx", sender));
+    }
+
+    [Fact]
+    public async Task Whitespace_image_url_without_text_is_400_and_stores_nothing()
+    {
+        var alice = await factory.RegisterAsync();
+        var bob = await factory.RegisterAsync();
+
+        var response = await alice.SendAsync(bob.Id, null, "   ");
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+
+        var history = await alice.Client.GetFromJsonAsync<PagedResponse<MessageResponse>>($"/api/messages/{bob.Id}", Ct);
+        Assert.Empty(history!.Items);
     }
 
     [Fact]
@@ -43,11 +120,14 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
+        var bobFp = await bob.PublishBundleAsync();
+        var aliceFp = await alice.PublishBundleAsync();
         var sent = new List<Guid>();
         for (var i = 0; i < 5; i++)
         {
-            var sender = i % 2 == 0 ? alice : bob;
-            var response = await sender.SendTextAsync(sender == alice ? bob.Id : alice.Id, $"message {i}");
+            var response = await (i % 2 == 0
+                ? alice.SendTextAsync(bob.Id, V2(bobFp, $"m{i}"))
+                : bob.SendTextAsync(alice.Id, V2(aliceFp, $"m{i}")));
             sent.Add((await response.Content.ReadFromJsonAsync<MessageResponse>(Ct))!.Id);
         }
 
@@ -83,9 +163,11 @@ public sealed class MessageTests(OrvyxFactory factory)
         var bob = await factory.RegisterAsync("Bob");
         var carol = await factory.RegisterAsync("Carol");
         var stranger = await factory.RegisterAsync();
+        var bobFp = await bob.PublishBundleAsync();
+        var aliceFp = await alice.PublishBundleAsync();
 
-        await alice.SendTextAsync(bob.Id, "hi bob");
-        await carol.SendTextAsync(alice.Id, "hi alice");
+        await alice.SendTextAsync(bob.Id, V2(bobFp));
+        await carol.SendTextAsync(alice.Id, V2(aliceFp));
 
         var response = await alice.Client.GetAsync("/api/conversations", Ct);
         var json = await response.Content.ReadAsStringAsync(Ct);
@@ -103,6 +185,7 @@ public sealed class MessageTests(OrvyxFactory factory)
     {
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
+        var fp = await bob.PublishBundleAsync();
         await using var bobHub = await factory.ConnectHubAsync(bob);
         await using var aliceHub = await factory.ConnectHubAsync(alice);
 
@@ -118,11 +201,11 @@ public sealed class MessageTests(OrvyxFactory factory)
             }
         });
 
-        await alice.SendTextAsync(bob.Id, "via rest");
-        var viaHub = await aliceHub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, "via hub", Ct);
+        await alice.SendTextAsync(bob.Id, V2(fp, "rest"));
+        var viaHub = await aliceHub.InvokeAsync<MessageResponse>("SendMessage", bob.Id, V2(fp, "hub"), null, Ct);
 
         await twoMessages.Task.WaitAsync(TimeSpan.FromSeconds(15), Ct);
-        Assert.Equal(["via rest", "via hub"], received.Select(m => m.Text));
+        Assert.Equal([V2(fp, "rest"), V2(fp, "hub")], received.Select(m => m.Text));
         Assert.Equal(viaHub.Id, received[1].Id);
     }
 
@@ -133,7 +216,7 @@ public sealed class MessageTests(OrvyxFactory factory)
         await using var hub = await factory.ConnectHubAsync(alice);
 
         var error = await Assert.ThrowsAsync<HubException>(() =>
-            hub.InvokeAsync<MessageResponse>("SendMessage", Guid.NewGuid(), "hello?", Ct));
+            hub.InvokeAsync<MessageResponse>("SendMessage", Guid.NewGuid(), V2("AAAAAAAAAAAAAAAAAAAAAA"), null, Ct));
 
         Assert.Contains("Recipient not found.", error.Message);
     }
@@ -144,7 +227,8 @@ public sealed class MessageTests(OrvyxFactory factory)
         var alice = await factory.RegisterAsync();
         var bob = await factory.RegisterAsync();
         var stranger = await factory.RegisterAsync();
-        await alice.SendTextAsync(bob.Id, "hi");
+        var bobFp = await bob.PublishBundleAsync();
+        await alice.SendTextAsync(bob.Id, V2(bobFp));
 
         await using var bobHub = await factory.ConnectHubAsync(bob);
         await using var strangerHub = await factory.ConnectHubAsync(stranger);
@@ -165,6 +249,9 @@ public sealed class MessageTests(OrvyxFactory factory)
         await Task.Delay(500, Ct);
         Assert.False(strangerSawOnline.Task.IsCompleted);
     }
+
+    private static string ImageUrl(Guid senderId) =>
+        $"https://res.cloudinary.com/demo/image/upload/v1/orvyx/messages/{senderId}/abc.png";
 
     private static MultipartFormDataContent ImageForm(string contentType)
     {

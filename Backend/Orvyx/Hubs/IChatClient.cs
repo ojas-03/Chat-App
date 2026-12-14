@@ -16,4 +16,7 @@ public interface IChatClient
 
     /// <summary>A chat partner published a new identity key; re-verify and re-establish the E2EE session.</summary>
     Task IdentityKeyChanged(Guid userId);
+
+    /// <summary>A chat partner published a key bundle (new, or after retiring the old one); sending to them may work again.</summary>
+    Task BundlePublished(Guid userId);
 }
