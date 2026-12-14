@@ -3,11 +3,12 @@ import { computed } from 'vue'
 import type { StoredMessage } from '../../core/storage/stores'
 import { formatTime } from '../format'
 
-const props = defineProps<{ message: StoredMessage }>()
-defineEmits<{ retry: [localId: string] }>()
+const props = defineProps<{ message: StoredMessage; partnerName?: string }>()
+defineEmits<{ retry: [localId: string]; retryWaiting: [] }>()
 
 const m = computed(() => props.message)
 const mine = computed(() => m.value.direction === 'out')
+const waiting = computed(() => mine.value && m.value.status === 'waiting')
 /** Only http(s) images are rendered. */
 const imageSrc = computed(() => {
   if (!m.value.imageUrl) return null
@@ -34,9 +35,15 @@ const statusText = computed(
     {{ m.body }}
   </p>
   <div v-else class="my-0.5 flex" :class="mine ? 'justify-end' : 'justify-start'">
-    <div
+    <component
+      :is="waiting ? 'button' : 'div'"
+      :type="waiting ? 'button' : undefined"
       class="max-w-[75%] rounded-lg px-3 py-1.5 shadow-sm"
-      :class="mine ? 'bg-brand-100' : 'bg-white'"
+      :class="[
+        mine ? 'bg-brand-100' : 'bg-white',
+        waiting && 'cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-brand-600',
+      ]"
+      @click="waiting && $emit('retryWaiting')"
     >
       <template v-if="m.kind === 'image'">
         <img
@@ -60,6 +67,21 @@ const statusText = computed(
         Sent from an earlier session — content unavailable
       </p>
       <p v-else class="text-sm break-words whitespace-pre-wrap text-gray-900">{{ m.body }}</p>
+      <p v-if="waiting" class="mt-0.5 flex items-center gap-1 text-xs text-gray-600">
+        <svg
+          class="size-3.5 shrink-0"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+        Waiting for {{ partnerName ?? 'them' }} to come online
+      </p>
       <p class="mt-0.5 flex items-center justify-end gap-2 text-[11px] text-gray-500">
         <span>{{ formatTime(m.createdAt) }}</span>
         <span v-if="mine" :class="{ 'text-red-600': m.status === 'failed' }">{{ statusText }}</span>
@@ -72,6 +94,6 @@ const statusText = computed(
           Retry
         </button>
       </p>
-    </div>
+    </component>
   </div>
 </template>

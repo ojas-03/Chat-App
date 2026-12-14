@@ -87,7 +87,9 @@ onMounted(() => void nextTick(toBottom))
         v-for="m in g.items"
         :key="m.localId"
         :message="m"
+        :partner-name="chat.activeUser?.fullName"
         @retry="(id) => chat.retry(id)"
+        @retry-waiting="chat.retryWaiting()"
       />
     </section>
   </div>

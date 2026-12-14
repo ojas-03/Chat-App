@@ -5,7 +5,6 @@ import type { ConversationDto, UserSummary } from '../../core/api/types'
 import type { ConnectionState } from '../../core/chat/chatClient'
 import { InvalidImageError } from '../../core/chat/pipeline'
 import { MessageTooLongError } from '../../core/crypto/envelope'
-import { NoBundleError } from '../../core/crypto/sessionManager'
 import type { StoredMessage } from '../../core/storage/stores'
 import { useSessionStore } from './session'
 
@@ -23,6 +22,11 @@ export type ConversationItem = {
 
 export function previewOf(m: StoredMessage | undefined): string {
   if (!m) return ''
+  const text = previewOfKind(m)
+  return m.status === 'waiting' ? `🕓 ${text}` : text
+}
+
+function previewOfKind(m: StoredMessage): string {
   switch (m.kind) {
     case 'text':
     case 'system':
@@ -271,9 +275,6 @@ export const useChatStore = defineStore('chat', () => {
   }
 
   function describeSendError(e: unknown): string {
-    if (e instanceof NoBundleError) {
-      return `${activeUser.value?.fullName ?? 'This contact'} hasn't set up encryption yet`
-    }
     if (e instanceof ApiError) return e.detail ?? e.title
     if (e instanceof MessageTooLongError || e instanceof InvalidImageError) return e.message
     return 'Could not send the message'
@@ -313,6 +314,17 @@ export const useChatStore = defineStore('chat', () => {
       await session.client?.pipeline.retry(localId)
     } catch (e) {
       sendError.value = describeSendError(e)
+    }
+  }
+
+  /** Sends the active partner's waiting messages now (they also go when the partner returns). */
+  async function retryWaiting() {
+    const partnerId = activePartnerId.value
+    if (!partnerId) return
+    try {
+      await session.client?.pipeline.retryWaiting(partnerId)
+    } catch {
+      // Still waiting; the partner's return or the next tap tries again.
     }
   }
 
@@ -373,6 +385,7 @@ export const useChatStore = defineStore('chat', () => {
     sendText,
     sendImage,
     retry,
+    retryWaiting,
     messages: (partnerId: string) =>
       partnerId === activePartnerId.value ? activeMessages.value : [],
   }

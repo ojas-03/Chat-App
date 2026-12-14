@@ -1,7 +1,8 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { nextTick } from 'vue'
-import { useChatStore } from '../../../src/app/stores/chat'
+import { previewOf, useChatStore } from '../../../src/app/stores/chat'
+import type { StoredMessage } from '../../../src/core/storage/stores'
 import { useSessionStore } from '../../../src/app/stores/session'
 import type { ChatClient } from '../../../src/core/chat/chatClient'
 import { World } from '../fakes/fakeBackend'
@@ -42,6 +43,28 @@ async function until(ok: () => boolean) {
   for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
   await nextTick()
 }
+
+test('previews of waiting messages carry a clock', () => {
+  const row = (body: string | undefined, kind: 'text' | 'image'): StoredMessage =>
+    ({ kind, body, status: 'waiting', direction: 'out' }) as StoredMessage
+  expect(previewOf(row('see you', 'text'))).toBe('🕓 see you')
+  expect(previewOf(row(undefined, 'image'))).toBe('🕓 📷 Photo')
+  expect(previewOf(row('sunset', 'image'))).toBe('🕓 📷 Photo sunset')
+  expect(previewOf({ ...row('see you', 'text'), status: 'sent' })).toBe('see you')
+})
+
+test('retryWaiting asks the pipeline to resend the active partner', async () => {
+  const alice = await world.start('alice')
+  const bob = await world.start('bob')
+  await world.settle()
+  const { chat } = await bobsStore(bob)
+  const spy = vi.spyOn(bob.pipeline, 'retryWaiting').mockResolvedValue(undefined as never)
+  await chat.retryWaiting()
+  expect(spy).not.toHaveBeenCalled()
+  chat.activePartnerId = alice.user.id
+  await chat.retryWaiting()
+  expect(spy).toHaveBeenCalledWith(alice.user.id)
+})
 
 test('offline, the conversation list comes from local history', async () => {
   const alice = await world.start('alice')
