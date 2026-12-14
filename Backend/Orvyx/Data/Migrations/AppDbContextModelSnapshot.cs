@@ -24,6 +24,62 @@ namespace Orvyx.Data.Migrations
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Orvyx.Models.Entities.Backup", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<byte[]>("KeyCheck")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("key_check");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("UserId")
+                        .HasName("pk_backups");
+
+                    b.ToTable("backups", "orvyx");
+                });
+
+            modelBuilder.Entity("Orvyx.Models.Entities.BackupRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasColumnName("id");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<byte[]>("Ciphertext")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("ciphertext");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_backup_records");
+
+                    b.HasIndex("UserId", "Id")
+                        .HasDatabaseName("ix_backup_records_user_id_id");
+
+                    b.ToTable("backup_records", "orvyx");
+                });
+
             modelBuilder.Entity("Orvyx.Models.Entities.CallParticipant", b =>
                 {
                     b.Property<Guid>("Id")
@@ -437,6 +493,30 @@ namespace Orvyx.Data.Migrations
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("FullName"), new[] { "gin_trgm_ops" });
 
                     b.ToTable("users", "orvyx");
+                });
+
+            modelBuilder.Entity("Orvyx.Models.Entities.Backup", b =>
+                {
+                    b.HasOne("Orvyx.Models.Entities.User", "User")
+                        .WithOne()
+                        .HasForeignKey("Orvyx.Models.Entities.Backup", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_backups_users_user_id");
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("Orvyx.Models.Entities.BackupRecord", b =>
+                {
+                    b.HasOne("Orvyx.Models.Entities.Backup", "Backup")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_backup_records_backups_user_id");
+
+                    b.Navigation("Backup");
                 });
 
             modelBuilder.Entity("Orvyx.Models.Entities.CallParticipant", b =>

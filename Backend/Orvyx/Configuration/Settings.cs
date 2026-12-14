@@ -81,6 +81,10 @@ public sealed class RateLimitingOptions
     [Range(1, 100_000)]
     public int ResendPermitLimit { get; init; } = 600;
 
+    /// <summary>Backup calls (status, put, delete, upload, restore pages) per user per window.</summary>
+    [Range(1, 100_000)]
+    public int BackupPermitLimit { get; init; } = 600;
+
     /// <summary>All other API requests per user (or IP when anonymous) per window.</summary>
     [Range(1, 1_000_000)]
     public int GlobalPermitLimit { get; init; } = 300;
