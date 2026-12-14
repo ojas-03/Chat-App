@@ -109,6 +109,7 @@ All errors are RFC 7807 ProblemDetails. List endpoints are cursor-paged: pass `n
 | POST | `/api/keys/bundle` | ✓ | Upload identity key, signed prekey, ≤100 one-time prekeys → 204 |
 | GET | `/api/keys/bundle/{userId}` | ✓ | Fetch bundle; atomically consumes one one-time prekey |
 | GET | `/api/keys/prekey-count` | ✓ | Remaining one-time prekeys for the caller |
+| DELETE | `/api/keys/bundle?fingerprint={fp}` | ✓ | Retire the caller's bundle and one-time prekeys if its identity fingerprint matches → 204 always (400 without `fingerprint`) |
 | GET | `/health/live`, `/health/ready` | – | Liveness / database readiness |
 
 ### Authentication
@@ -136,6 +137,7 @@ string for WebSockets).
 | server → client | `ReceiveMessage(message)` | To receiver and all of the sender's devices |
 | server → client | `UserOnline(userId)` / `UserOffline(userId)` | To chat partners only |
 | server → client | `IdentityKeyChanged(userId)` | A partner published a new identity key |
+| server → client | `BundlePublished(userId)` | A partner published a key bundle (new, or after retiring the old one) |
 
 ### Rate limits (per window, default 1 minute)
 
