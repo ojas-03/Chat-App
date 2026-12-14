@@ -21,7 +21,7 @@ export type ChatApi = {
   users: Pick<Api['users'], 'get'>
   conversations: Pick<Api['conversations'], 'list'>
   messages: Pick<Api['messages'], 'list' | 'send' | 'uploadImage'>
-  keys: KeysApi
+  keys: KeysApi & Pick<Api['keys'], 'retireBundle'>
 }
 
 export type ChatClientOptions = {
@@ -223,7 +223,12 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   /** Sign-out: local history and keys on this browser are deleted. */
   async signOutAndWipe(): Promise<void> {
+    // Read before `stop` closes the database.
+    const fingerprint = await this.sessions.ownFingerprint().catch(() => undefined)
     await this.stop()
+    // An identity left on the server behaves as a lost device for partners, so a failure here
+    // must not keep the user signed in.
+    if (fingerprint) await this.opts.api.keys.retireBundle(fingerprint).catch(ignore)
     await this.opts.auth.logout()
     await deleteUserDatabase(this.user.id)
   }

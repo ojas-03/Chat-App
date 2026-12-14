@@ -41,6 +41,12 @@ async function pair(): Promise<[ChatClient, ChatClient]> {
   return [alice, bob]
 }
 
+/** `client`'s browser is wiped without retiring its keys: to partners, a lost device. */
+async function loseDevice(client: ChatClient): Promise<void> {
+  vi.spyOn(world.backend.keys, 'retire').mockResolvedValueOnce(false)
+  await client.signOutAndWipe()
+}
+
 const lastServerMessage = () => world.backend.messages.at(-1)!
 
 test('text sent by alice arrives decrypted at bob and is stored once despite the echo', async () => {
@@ -341,7 +347,7 @@ test('IdentityKeyChanged adds a system line and the next send uses the new bundl
 
   // Bob signs in on a new browser: a new identity is uploaded and alice's hub is told.
   world.clock += 10 * 60 * 1000
-  await bob.signOutAndWipe()
+  await loseDevice(bob)
   const newBob = await world.start('bob')
   await world.settle()
 
@@ -469,6 +475,23 @@ test('signOutAndWipe deletes the local database; stop keeps it', async () => {
   expect(world.backend.isOnline(alice.user.id)).toBe(false)
 })
 
+test("sign-out retires this browser's keys before wiping", async () => {
+  const [alice, bob] = await pair()
+  expect(world.backend.keys.bundles.has(bob.user.id)).toBe(true)
+  await bob.signOutAndWipe()
+  expect(world.backend.keys.bundles.has(bob.user.id)).toBe(false)
+  expect(world.backend.keys.bundles.has(alice.user.id)).toBe(true)
+  expect(await userDatabaseExists(bob.user.id)).toBe(false)
+})
+
+test('sign-out still logs out and wipes when retiring fails', async () => {
+  const [, bob] = await pair()
+  vi.spyOn(world.backend.keys, 'retire').mockRejectedValue(new TypeError('Failed to fetch'))
+  await bob.signOutAndWipe()
+  expect(world.logouts).toEqual([bob.user.id])
+  expect(await userDatabaseExists(bob.user.id)).toBe(false)
+})
+
 describe('a received message and its ratchet state are stored together', () => {
   test('a failing commit stores neither; a later sync stores the message', async () => {
     const [alice, bob] = await pair()
@@ -584,7 +607,7 @@ test('a message from a partner with no session here asks once to restore encrypt
   // Bob wipes his browser; alice writes before he registers new keys (the server still holds
   // his old key, so the delivery gate accepts), then he comes back as a new device.
   await world.stop(alice)
-  await bob.signOutAndWipe()
+  await loseDevice(bob)
   world.clock += 1000
   const aliceBack = await world.start('alice')
   for (const body of ['one', 'two', 'three']) await aliceBack.pipeline.sendText(bobId, body)
