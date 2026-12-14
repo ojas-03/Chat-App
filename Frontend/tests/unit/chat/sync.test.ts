@@ -250,7 +250,7 @@ test.each([
     },
     stores: {
       sync: { get: () => Promise.resolve(undefined), set: vi.fn<() => Promise<void>>() },
-      messages: { getByServerId: () => Promise.resolve(undefined) },
+      messages: { isKnown: () => Promise.resolve(false) },
     } as never,
     pipeline: { cutoff: 0, receive: vi.fn<() => Promise<null>>() } as never,
   })

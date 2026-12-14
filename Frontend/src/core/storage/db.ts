@@ -23,6 +23,15 @@ export type MessageRow = {
   createdAt: string
   sealed: Sealed
 }
+export type OutboxRow = { id?: number; sealed: Sealed }
+export type ResendQueueRow = {
+  serverId: string
+  partnerId: string
+  state: 'queued' | 'requested'
+}
+export type BackupStateRow = { id: 'backup'; sealed: Sealed }
+/** Server ids consumed without a row of their own, e.g. a resend that filled a placeholder. */
+export type KnownIdRow = { serverId: string }
 export type SyncRow = { conversationId: string; lastSyncedAt: string }
 
 export type UserDatabase = Dexie & {
@@ -34,6 +43,10 @@ export type UserDatabase = Dexie & {
   identities: EntityTable<IdentityRow, 'partnerId'>
   messages: EntityTable<MessageRow, 'localId'>
   sync: EntityTable<SyncRow, 'conversationId'>
+  outbox: EntityTable<OutboxRow, 'id'>
+  resendQueue: EntityTable<ResendQueueRow, 'serverId'>
+  backupState: EntityTable<BackupStateRow, 'id'>
+  knownIds: EntityTable<KnownIdRow, 'serverId'>
 }
 
 const dbName = (userId: string) => `orvyx-${userId}`
@@ -54,6 +67,22 @@ export async function openUserDatabase(userId: string): Promise<UserDatabase> {
     messages: 'localId, serverId, [conversationId+createdAt], [conversationId+direction]',
     sync: 'conversationId',
   })
+  db.version(2)
+    .stores({
+      meta: 'key',
+      ownKeys: 'id',
+      signedPrekeys: 'id, retiredAt',
+      oneTimePrekeys: 'id',
+      sessions: 'partnerId',
+      identities: 'partnerId',
+      messages: 'localId, serverId, status, [conversationId+createdAt], [conversationId+direction]',
+      sync: 'conversationId',
+      outbox: '++id',
+      resendQueue: 'serverId, state',
+      backupState: 'id',
+      knownIds: 'serverId',
+    })
+    .upgrade(() => {})
   await db.open()
   open.set(userId, db)
   return db

@@ -72,7 +72,7 @@ async function collectNew(
     const page = await deps.api.messages.list(partnerId, cursor, MESSAGE_PAGE)
     for (const m of page.items) {
       if (Date.parse(m.createdAt) < floor) return found.reverse()
-      if (!(await deps.stores.messages.getByServerId(m.id))) found.push(m)
+      if (!(await deps.stores.messages.isKnown(m.id))) found.push(m)
     }
     cursor = page.nextCursor ?? undefined
   } while (cursor)

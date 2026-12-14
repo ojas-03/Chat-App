@@ -33,6 +33,9 @@ export function previewOf(m: StoredMessage | undefined): string {
       return 'Message could not be decrypted'
     case 'unavailable':
       return 'Content unavailable'
+    case 'pending':
+    case 'lost':
+      return ''
   }
 }
 

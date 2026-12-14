@@ -19,7 +19,10 @@ const imageSrc = computed(() => {
   }
 })
 const statusText = computed(
-  () => ({ sending: 'Sending…', sent: 'Sent', failed: 'Failed', received: '' })[m.value.status],
+  () =>
+    ({ sending: 'Sending…', sent: 'Sent', failed: 'Failed', received: '', waiting: '' })[
+      m.value.status
+    ],
 )
 </script>
 

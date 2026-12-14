@@ -1,3 +1,4 @@
+import Dexie from 'dexie'
 import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 import {
   deleteUserDatabase,
@@ -331,5 +332,102 @@ describe('database lifecycle', () => {
     const again = await openUserDatabase(id)
     expect(await again.table('sync').count()).toBe(0)
     await deleteUserDatabase(id)
+  })
+})
+
+describe('schema version 2', () => {
+  test('opens a version 1 database and keeps its messages', async () => {
+    const id = 'upgrade-v1'
+    const old = new Dexie(`orvyx-${id}`)
+    old.version(1).stores({
+      meta: 'key',
+      ownKeys: 'id',
+      signedPrekeys: 'id, retiredAt',
+      oneTimePrekeys: 'id',
+      sessions: 'partnerId',
+      identities: 'partnerId',
+      messages: 'localId, serverId, [conversationId+createdAt], [conversationId+direction]',
+      sync: 'conversationId',
+    })
+    await old.open()
+    await old.table('messages').put({
+      localId: 'old',
+      serverId: 's-old',
+      conversationId: 'c1',
+      direction: 'in',
+      kind: 'text',
+      status: 'received',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      sealed: { iv: new Uint8Array(12), ct: new Uint8Array(16) },
+    })
+    old.close()
+    const upgraded = await openUserDatabase(id)
+    try {
+      const row = await upgraded.messages.get('old')
+      expect(row).toMatchObject({ localId: 'old', serverId: 's-old', status: 'received' })
+      expect(await upgraded.messages.where('status').equals('received').count()).toBe(1)
+    } finally {
+      await deleteUserDatabase(id)
+    }
+  })
+
+  test('waiting returns only waiting rows, oldest first, optionally per partner', async () => {
+    await stores.messages.add(
+      msg({
+        localId: 'a',
+        conversationId: 'p1',
+        status: 'waiting',
+        createdAt: '2026-01-03T00:00:00.000Z',
+      }),
+    )
+    await stores.messages.add(
+      msg({
+        localId: 'b',
+        conversationId: 'p2',
+        status: 'waiting',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }),
+    )
+    await stores.messages.add(
+      msg({
+        localId: 'c',
+        conversationId: 'p1',
+        status: 'waiting',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      }),
+    )
+    await stores.messages.add(msg({ localId: 'd', conversationId: 'p1', status: 'received' }))
+    expect((await stores.messages.waiting()).map((m) => m.localId)).toEqual(['b', 'c', 'a'])
+    expect((await stores.messages.waiting('p1')).map((m) => m.localId)).toEqual(['c', 'a'])
+  })
+
+  test('partnersWithWaiting lists distinct conversation ids', async () => {
+    await stores.messages.add(msg({ localId: 'a', conversationId: 'p1', status: 'waiting' }))
+    await stores.messages.add(msg({ localId: 'b', conversationId: 'p1', status: 'waiting' }))
+    await stores.messages.add(msg({ localId: 'c', conversationId: 'p2', status: 'waiting' }))
+    await stores.messages.add(msg({ localId: 'd', conversationId: 'p3', status: 'sent' }))
+    expect((await stores.messages.partnersWithWaiting()).sort()).toEqual(['p1', 'p2'])
+  })
+
+  test('resend queue put, byState, count and delete', async () => {
+    const q = stores.resendQueue
+    await q.put({ serverId: 'a', partnerId: 'p1', state: 'queued' })
+    await q.put({ serverId: 'b', partnerId: 'p1', state: 'queued' })
+    await q.put({ serverId: 'c', partnerId: 'p2', state: 'requested' })
+    expect(await q.count('queued')).toBe(2)
+    expect(await q.byState('queued', 1)).toHaveLength(1)
+    expect((await q.byState('requested', 10)).map((r) => r.serverId)).toEqual(['c'])
+    await q.put({ serverId: 'a', partnerId: 'p1', state: 'requested' })
+    expect(await q.count('queued')).toBe(1)
+    await q.delete('a')
+    expect(await q.count('requested')).toBe(1)
+  })
+
+  test('isKnown is true for a message serverId and a marked id only', async () => {
+    await stores.messages.add(msg({ serverId: 's1' }))
+    await stores.messages.markKnown('s2')
+    expect(await stores.messages.isKnown('s1')).toBe(true)
+    expect(await stores.messages.isKnown('s2')).toBe(true)
+    expect(await stores.messages.isKnown('s3')).toBe(false)
   })
 })

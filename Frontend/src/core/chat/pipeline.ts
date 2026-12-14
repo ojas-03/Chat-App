@@ -183,7 +183,7 @@ export class MessagePipeline {
       const partnerId = outgoing ? dto.receiverId : dto.senderId
       let noSession = false
       const stored = await this.locked(partnerId, async () => {
-        if (await this.deps.stores.messages.getByServerId(dto.id)) return null
+        if (await this.deps.stores.messages.isKnown(dto.id)) return null
         if (Date.parse(dto.createdAt) < this.cutoff) return null
         if (outgoing) return this.receiveOwn(partnerId, dto)
         const r = await this.receiveIncoming(partnerId, dto)

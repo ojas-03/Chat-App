@@ -2,7 +2,7 @@ import Dexie from 'dexie'
 import type { KeyPair } from '../crypto/primitives'
 import type { X3dhHeader } from '../crypto/envelope'
 import type { RatchetState } from '../crypto/ratchet'
-import type { IdentityRow, MessageRow, SessionRow, UserDatabase } from './db'
+import type { IdentityRow, MessageRow, ResendQueueRow, SessionRow, UserDatabase } from './db'
 import type { Sealer } from './sealing'
 
 export type OwnKeys = {
@@ -37,11 +37,11 @@ export type StoredMessage = {
   serverId?: string
   conversationId: string
   direction: 'in' | 'out'
-  kind: 'text' | 'image' | 'system' | 'undecryptable' | 'unavailable'
+  kind: 'text' | 'image' | 'system' | 'undecryptable' | 'unavailable' | 'pending' | 'lost'
   body?: string
   imageUrl?: string
   envelope?: string
-  status: 'sending' | 'sent' | 'failed' | 'received'
+  status: 'sending' | 'sent' | 'failed' | 'received' | 'waiting'
   createdAt: string
   /** `${dh}:${n}` */
   ratchetKey?: string
@@ -91,6 +91,20 @@ export type MessageStore = {
   latestPerConversation(): Promise<StoredMessage[]>
   /** Own messages still marked *sending*, in every conversation. */
   pendingOutgoing(): Promise<StoredMessage[]>
+  /** Messages waiting for a resend, oldest first; of one partner when given. */
+  waiting(partnerId?: string): Promise<StoredMessage[]>
+  partnersWithWaiting(): Promise<string[]>
+  /** Records a server id consumed without a row of its own. */
+  markKnown(serverId: string): Promise<void>
+  /** True when a message row or a marked id has this server id. */
+  isKnown(serverId: string): Promise<boolean>
+}
+
+export type ResendQueueStore = {
+  put(row: ResendQueueRow): Promise<void>
+  delete(serverId: string): Promise<void>
+  byState(state: ResendQueueRow['state'], limit: number): Promise<ResendQueueRow[]>
+  count(state: ResendQueueRow['state']): Promise<number>
 }
 
 export type SyncStore = {
@@ -124,6 +138,7 @@ export type Stores = {
   identities: IdentityStore
   messages: MessageStore
   sync: SyncStore
+  resendQueue: ResendQueueStore
   prepare: WritePreparer
   /** Applies prepared writes in order, in one read-write transaction: all of them or none. */
   commit(writes: readonly PreparedWrite[]): Promise<void>
@@ -295,6 +310,35 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
         .toArray()
       return Promise.all(rows.map(fromRow))
     },
+    async waiting(partnerId) {
+      const rows = await db.messages.where('status').equals('waiting').toArray()
+      const mine =
+        partnerId === undefined ? rows : rows.filter((r) => r.conversationId === partnerId)
+      mine.sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))
+      return Promise.all(mine.map(fromRow))
+    },
+    async partnersWithWaiting() {
+      const rows = await db.messages.where('status').equals('waiting').toArray()
+      return [...new Set(rows.map((r) => r.conversationId))]
+    },
+    async markKnown(serverId) {
+      await db.knownIds.put({ serverId })
+    },
+    async isKnown(serverId) {
+      if (await db.knownIds.get(serverId)) return true
+      return (await db.messages.where('serverId').equals(serverId).count()) > 0
+    },
+  }
+
+  const resendQueue: ResendQueueStore = {
+    async put(row) {
+      await db.resendQueue.put(row)
+    },
+    async delete(serverId) {
+      await db.resendQueue.delete(serverId)
+    },
+    byState: (state, limit) => db.resendQueue.where('state').equals(state).limit(limit).toArray(),
+    count: (state) => db.resendQueue.where('state').equals(state).count(),
   }
 
   const sync: SyncStore = {
@@ -336,5 +380,5 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     })
   }
 
-  return { keys, sessions, identities, messages, sync, prepare, commit }
+  return { keys, sessions, identities, messages, sync, resendQueue, prepare, commit }
 }
