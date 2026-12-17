@@ -82,6 +82,36 @@ function local(record: BackupRecord): StoredMessage {
   return { ...message, conversationId: partnerId }
 }
 
+test('an unanswered decision survives restart until restore succeeds, never replacing a key', async () => {
+  const first = await world.start('alice', { api })
+  expect(await first.backup.shouldOfferRestore(true)).toBe(true)
+  await world.stop(first)
+  const again = await world.start('alice', { api })
+  expect(await again.backup.shouldOfferRestore(false)).toBe(true)
+  await expect(again.backup.restore('wrong')).rejects.toBeInstanceOf(InvalidRecoveryKeyError)
+  expect(await again.backup.shouldOfferRestore(false)).toBe(true)
+  await again.backup.restore(formatted)
+  expect(await again.backup.shouldOfferRestore(true)).toBe(false)
+  expect(await again.stores.backupState.get()).toEqual({
+    recoveryKey: formatted,
+    nextSeq: 1,
+    cardDismissed: true,
+  })
+})
+
+test('a definite no-backup clears a pending decision without nagging existing clients', async () => {
+  const { backup } = await world.start('alice', { api })
+  const get = vi.spyOn(api.backup, 'get')
+  expect(await backup.shouldOfferRestore(false)).toBe(false)
+  expect(get).not.toHaveBeenCalled()
+  expect(await backup.shouldOfferRestore(true)).toBe(true)
+  await api.backup.delete()
+  expect(await backup.shouldOfferRestore(false)).toBe(false)
+  get.mockClear()
+  expect(await backup.shouldOfferRestore(false)).toBe(false)
+  expect(get).not.toHaveBeenCalled()
+})
+
 test('restores sent, received and waiting messages with their times across pages', async () => {
   await upload(sent, received, waiting, { ...waiting, localId: sent.localId, seq: 1 })
   const records = api.backup.records

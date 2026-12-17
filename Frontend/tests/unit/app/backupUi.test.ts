@@ -36,6 +36,7 @@ async function setup(status: 'off' | 'on' | 'available' | 'offline' = 'off', pro
     }),
     cardDismissed: vi.fn<BackupService['cardDismissed']>().mockResolvedValue(false),
     dismissCard: vi.fn<BackupService['dismissCard']>().mockResolvedValue(undefined),
+    skipRestore: vi.fn<BackupService['skipRestore']>().mockResolvedValue(undefined),
     enable: vi.fn<BackupService['enable']>(),
     reset: vi.fn<BackupService['reset']>(),
     turnOff: vi.fn<BackupService['turnOff']>(),
@@ -187,6 +188,7 @@ test('turning off a skipped backup needs a second explicit action', async () => 
 test('skip releases the prompt and Settings still offers a merge', async () => {
   const { session, backup, view, click, settings } = await setup('available', true)
   await click('Skip')
+  expect(backup.skipRestore).toHaveBeenCalledOnce()
   expect(session.restorePrompt).toBe(false)
   await settings()
   await click('Restore history')

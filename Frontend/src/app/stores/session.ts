@@ -4,6 +4,7 @@ import { AuthSession } from '../../core/api/auth'
 import { createApi, type Api } from '../../core/api/endpoints'
 import { ApiClient } from '../../core/api/http'
 import type { UserProfile } from '../../core/api/types'
+import { BackupService } from '../../core/backup/backupService'
 import { ChatClient, UnsyncedBackupError } from '../../core/chat/chatClient'
 import { acquireActiveTab } from '../../core/chat/tabLock'
 import { StaleDeviceError } from '../../core/crypto/keyManager'
@@ -17,6 +18,7 @@ export type SessionDeps = {
   auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired' | 'suspend'>
   acquireTab: (onLost: () => void, steal?: boolean) => Promise<'acquired' | 'busy'>
   startClient: (user: UserProfile, historyGate: Promise<void>) => Promise<ChatClient>
+  flushLocal: (userId: string, signal: AbortSignal) => Promise<boolean>
   /** Deletes a user's local database when there is no client to do it. */
   wipeLocal: (userId: string) => Promise<void>
   /** REST calls the UI makes directly (user search, conversation list, profile). */
@@ -31,6 +33,7 @@ function defaultDeps(): SessionDeps {
     auth,
     api,
     acquireTab: acquireActiveTab,
+    flushLocal: (userId, signal) => BackupService.flushLocal(userId, api.backup, signal),
     wipeLocal: deleteUserDatabase,
     startClient: (user, historyGate) =>
       ChatClient.start({
@@ -65,6 +68,7 @@ export function createSessionStore(deps: SessionDeps) {
     // Sign-outs during start, including whether the user explicitly allowed an unsynced wipe.
     const wipeEpochs = new Map<number, boolean>()
     let staleFlush: Promise<boolean> | null = null
+    let localFlush: AbortController | undefined
     let signingOut: Promise<void> | null = null
 
     function clearPrompt() {
@@ -72,9 +76,17 @@ export function createSessionStore(deps: SessionDeps) {
       restorePrompt.value = false
     }
 
-    function skipRestore() {
+    function finishRestore() {
       releaseHistory?.()
       clearPrompt()
+    }
+
+    async function skipRestore() {
+      const c = client.value
+      if (!c || !restorePrompt.value) return
+      // An explicit Skip is valid for this session even if the preference cannot be saved.
+      await c.backup.skipRestore().catch(() => {})
+      if (client.value === c) finishRestore()
     }
 
     /** Leave the prompt open on error; the dialog can show the typed key error and retry. */
@@ -82,11 +94,13 @@ export function createSessionStore(deps: SessionDeps) {
       const c = client.value
       if (!c) throw new Error('No active client')
       const result = await c.backup.restore(key, onProgress)
-      if (client.value === c) skipRestore()
+      // The successful merge already replaced the pending flag with the installed key.
+      if (client.value === c) finishRestore()
       return result
     }
 
     function dropClient(): Promise<void> {
+      localFlush?.abort()
       const c = client.value
       clearPrompt()
       client.value = null
@@ -131,6 +145,7 @@ export function createSessionStore(deps: SessionDeps) {
     }
 
     async function startClient(profile: UserProfile, gen: number) {
+      localFlush?.abort()
       staleFlush = null
       user.value = profile
       startError.value = null
@@ -156,22 +171,24 @@ export function createSessionStore(deps: SessionDeps) {
         })
         client.value = c
         status.value = 'ready'
-        // Offline startup must still work. A missed prompt can be restored from Settings.
-        const offer = c.freshDatabase && (await c.backup.status().catch(() => null)) === 'available'
+        const offer = await c.backup.shouldOfferRestore(c.freshDatabase)
         if (gen !== epoch || client.value !== c || status.value !== 'ready') return
         if (offer) {
           releaseHistory = open
           restorePrompt.value = true
         } else open()
       } catch (e) {
-        if (gen !== epoch) return
+        if (gen !== epoch || staleFlush) return
         if (e instanceof StaleDeviceError) {
-          // The server holds a newer identity: this browser must not start. Sign-out wipes it.
+          // No chat connection was started, but a previous session may have left an outbox.
+          localFlush = new AbortController()
+          staleFlush = deps.flushLocal(profile.id, localFlush.signal).catch(() => false)
           status.value = 'staleDevice'
           return
         }
         startError.value = e instanceof Error ? e.message : 'Could not start Orvyx'
         status.value = 'loading'
+        await dropClient()
       }
     }
 
@@ -230,7 +247,7 @@ export function createSessionStore(deps: SessionDeps) {
 
     async function finishSignOut(force: boolean) {
       const gen = epoch
-      if (status.value === 'staleDevice' && staleFlush) {
+      if (status.value === 'staleDevice') {
         const synced = await staleFlush
         if (gen !== epoch) return
         if (!synced && !force) throw new UnsyncedBackupError()
@@ -249,7 +266,7 @@ export function createSessionStore(deps: SessionDeps) {
       }
       acceptExpiry = false
       if (status.value === 'settingUpKeys') wipeEpochs.set(epoch, force)
-      epoch++
+      const logoutEpoch = ++epoch
       // A device found stale has no client, but its local data must still go.
       const staleId = status.value === 'staleDevice' ? user.value?.id : undefined
       const wipeId = fallback ? c?.user.id : staleId
@@ -258,12 +275,14 @@ export function createSessionStore(deps: SessionDeps) {
       try {
         if (!c || fallback) {
           await deps.auth.logout().catch(() => {})
-          if (wipeId) await deps.wipeLocal(wipeId)
+          if (wipeId && epoch === logoutEpoch) await deps.wipeLocal(wipeId)
         }
       } finally {
-        user.value = null
-        startError.value = null
-        status.value = 'signedOut'
+        if (epoch === logoutEpoch) {
+          user.value = null
+          startError.value = null
+          status.value = 'signedOut'
+        }
       }
     }
 

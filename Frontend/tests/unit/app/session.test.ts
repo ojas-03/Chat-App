@@ -5,6 +5,7 @@ import { WrongRecoveryKeyError } from '../../../src/core/backup/backupService'
 import { UnsyncedBackupError, type ChatClient } from '../../../src/core/chat/chatClient'
 import { StaleDeviceError } from '../../../src/core/crypto/keyManager'
 import { createSessionStore, type SessionDeps } from '../../../src/app/stores/session'
+import { World } from '../fakes/fakeBackend'
 
 const profile: UserProfile = {
   id: 'u1',
@@ -19,8 +20,11 @@ function setup(restored: UserProfile | null) {
   const client = {
     freshDatabase: false,
     backup: {
-      status: vi.fn<ChatClient['backup']['status']>().mockResolvedValue('available'),
-      restore: vi.fn<ChatClient['backup']['restore']>().mockResolvedValue({ restored: 3, failed: 1 }),
+      shouldOfferRestore: vi.fn<ChatClient['backup']['shouldOfferRestore']>(async (fresh) => fresh),
+      skipRestore: vi.fn<ChatClient['backup']['skipRestore']>(async () => {}),
+      restore: vi
+        .fn<ChatClient['backup']['restore']>()
+        .mockResolvedValue({ restored: 3, failed: 1 }),
     },
     stop: vi.fn<() => Promise<void>>(async () => {}),
     signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
@@ -45,6 +49,7 @@ function setup(restored: UserProfile | null) {
     auth,
     acquireTab: vi.fn<SessionDeps['acquireTab']>(async () => 'acquired' as const),
     startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+    flushLocal: vi.fn<SessionDeps['flushLocal']>(async () => true),
     wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
   }
   setActivePinia(createPinia())
@@ -55,7 +60,7 @@ describe('restore decision', () => {
   async function start(fresh = true, available = true) {
     const session = setup(profile)
     session.client.freshDatabase = fresh
-    if (!available) session.client.backup.status.mockResolvedValue('off')
+    if (!available) session.client.backup.shouldOfferRestore.mockResolvedValue(false)
     await session.store.bootstrap()
     const opened = vi.fn<() => void>()
     void vi.mocked(session.deps.startClient).mock.calls[0]![1].then(opened)
@@ -82,17 +87,18 @@ describe('restore decision', () => {
   it('skip opens the gate without restoring', async () => {
     const { store, client, opened } = await start()
     expect(opened).not.toHaveBeenCalled()
-    store.skipRestore()
+    await store.skipRestore()
     await Promise.resolve()
     expect(opened).toHaveBeenCalledOnce()
     expect(store.restorePrompt).toBe(false)
     expect(client.backup.restore).not.toHaveBeenCalled()
+    expect(client.backup.skipRestore).toHaveBeenCalledOnce()
   })
 
   it('a browser with existing data is not prompted', async () => {
     const { store, client, opened } = await start(false)
     expect(store.restorePrompt).toBe(false)
-    expect(client.backup.status).not.toHaveBeenCalled()
+    expect(client.backup.shouldOfferRestore).toHaveBeenCalledWith(false)
     expect(opened).toHaveBeenCalledOnce()
   })
 
@@ -102,13 +108,47 @@ describe('restore decision', () => {
     expect(opened).toHaveBeenCalledOnce()
   })
 
+  it('reload keeps an unanswered prompt and gate even offline, but Skip persists', async () => {
+    const world = new World()
+    const api = world.backend.api(world.addUser('alice'))
+    await api.backup.put('A'.repeat(22))
+    async function reload() {
+      const { store, deps } = setup(profile)
+      const opened = vi.fn<() => void>()
+      vi.mocked(deps.startClient).mockImplementationOnce((_user, historyGate) => {
+        void historyGate.then(opened)
+        return world.start('alice', { api, historyGate })
+      })
+      await store.bootstrap()
+      return { store, opened }
+    }
+    try {
+      const first = await reload()
+      expect(first.store.restorePrompt).toBe(true)
+      await world.stopNow(first.store.client!)
+      vi.spyOn(api.backup, 'get').mockRejectedValueOnce(new Error('offline'))
+      const second = await reload()
+      expect(second.store.client?.freshDatabase).toBe(false)
+      expect(second.store.restorePrompt).toBe(true)
+      expect(second.opened).not.toHaveBeenCalled()
+      await second.store.skipRestore()
+      expect(second.opened).toHaveBeenCalledOnce()
+      await world.stop(second.store.client!)
+      const third = await reload()
+      expect(third.store.restorePrompt).toBe(false)
+      expect(third.opened).toHaveBeenCalledOnce()
+    } finally {
+      await world.dispose()
+    }
+  })
+
   it('a delayed backup check cannot open a prompt after expiry', async () => {
     const { store, client, expire } = setup(profile)
     client.freshDatabase = true
     let finish!: () => void
-    client.backup.status.mockReturnValue(new Promise((r) => (finish = () => r('available'))))
+    client.backup.shouldOfferRestore.mockReturnValue(new Promise((r) => (finish = () => r(true))))
     const starting = store.bootstrap()
-    await vi.waitFor(() => expect(client.backup.status).toHaveBeenCalled())
+    await vi.waitFor(() => expect(client.backup.shouldOfferRestore).toHaveBeenCalled())
     expire()
     finish()
     await starting
@@ -145,11 +185,51 @@ describe('session store', () => {
     await store.bootstrap()
     expect(store.status).toBe('staleDevice')
     expect(store.startError).toBeNull()
+    expect(deps.flushLocal).toHaveBeenCalledWith(profile.id, expect.any(AbortSignal))
 
     await store.signOut()
     expect(auth.logout).toHaveBeenCalledOnce()
     expect(deps.wipeLocal).toHaveBeenCalledWith(profile.id)
     expect(store.status).toBe('signedOut')
+  })
+
+  it('a startup stale flush failure requires explicit force before logout or wipe', async () => {
+    const { store, auth, deps } = setup(profile)
+    vi.mocked(deps.startClient).mockRejectedValueOnce(new StaleDeviceError())
+    vi.mocked(deps.flushLocal).mockRejectedValueOnce(new Error('cannot open database'))
+    await store.bootstrap()
+    await expect(store.signOut()).rejects.toBeInstanceOf(UnsyncedBackupError)
+    expect(store.status).toBe('staleDevice')
+    expect(auth.logout).not.toHaveBeenCalled()
+    expect(deps.wipeLocal).not.toHaveBeenCalled()
+    await store.signOut(true)
+    expect(deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+  })
+
+  it('losing the tab cancels a startup stale flush and abandons the waiting wipe', async () => {
+    const { store, auth, deps } = setup(profile)
+    vi.mocked(deps.startClient).mockRejectedValueOnce(new StaleDeviceError())
+    let finish!: () => void
+    vi.mocked(deps.flushLocal).mockReturnValueOnce(new Promise((r) => (finish = () => r(true))))
+    await store.bootstrap()
+    const signingOut = store.signOut()
+    vi.mocked(deps.acquireTab).mock.calls[0]![0]()
+    finish()
+    await signingOut
+    expect(vi.mocked(deps.flushLocal).mock.calls[0]![1].aborted).toBe(true)
+    expect(store.status).toBe('otherTab')
+    expect(auth.logout).not.toHaveBeenCalled()
+    expect(deps.wipeLocal).not.toHaveBeenCalled()
+  })
+
+  it('does not wipe the new tab’s data if the lock is lost during stale logout', async () => {
+    const { store, auth, deps } = setup(profile)
+    vi.mocked(deps.startClient).mockRejectedValueOnce(new StaleDeviceError())
+    await store.bootstrap()
+    auth.logout.mockImplementationOnce(async () => vi.mocked(deps.acquireTab).mock.calls[0]![0]())
+    await store.signOut()
+    expect(deps.wipeLocal).not.toHaveBeenCalled()
+    expect(store.status).toBe('otherTab')
   })
 
   it('signOut wipes through the client and ignores later expiry', async () => {
@@ -167,6 +247,7 @@ describe('session store', () => {
 describe('session store races', () => {
   function raceSetup() {
     const client = {
+      backup: { shouldOfferRestore: async () => false },
       stop: vi.fn<() => Promise<void>>(async () => {}),
       signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
       on: vi.fn<() => () => void>(() => () => {}),
@@ -192,6 +273,7 @@ describe('session store races', () => {
       },
       acquireTab,
       startClient: () => new Promise<ChatClient>((resolve) => starts.push(resolve)),
+      flushLocal: vi.fn<SessionDeps['flushLocal']>(async () => true),
       wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
     }
     setActivePinia(createPinia())
@@ -272,7 +354,10 @@ describe('takeover, staleness and sign-out', () => {
     const handlers = new Map<string, () => void>()
     const client = {
       user: profile,
-      backup: { flush: vi.fn<ChatClient['backup']['flush']>(async () => true) },
+      backup: {
+        shouldOfferRestore: async () => false,
+        flush: vi.fn<ChatClient['backup']['flush']>(async () => true),
+      },
       stop: vi.fn<() => Promise<void>>(async () => {}),
       signOutAndWipe: vi.fn<ChatClient['signOutAndWipe']>(async () => {}),
       on: vi.fn<(event: string, fn: () => void) => () => void>((event, fn) => {
@@ -301,6 +386,7 @@ describe('takeover, staleness and sign-out', () => {
       auth,
       acquireTab,
       startClient: vi.fn<SessionDeps['startClient']>(async () => client as unknown as ChatClient),
+      flushLocal: vi.fn<SessionDeps['flushLocal']>(async () => true),
       wipeLocal: vi.fn<SessionDeps['wipeLocal']>(async () => {}),
     }
     setActivePinia(createPinia())

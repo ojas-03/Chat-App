@@ -1,6 +1,8 @@
 import type { Api } from '../api/endpoints'
 import { b64u } from '../encoding'
-import type { RestoredMessage, Stores } from '../storage/stores'
+import { openUserDatabase } from '../storage/db'
+import { Sealer } from '../storage/sealing'
+import { createStores, type RestoredMessage, type Stores } from '../storage/stores'
 import { decryptRecord, encryptRecord, latestPerMessage, type BackupRecord } from './records'
 import {
   deriveBackupKeys,
@@ -43,13 +45,42 @@ export class BackupService {
     private readonly onRestored?: (changes: RestoredMessage[]) => void,
   ) {}
 
+  /** A stale identity cannot start chat, but its sealed outbox still needs a safe sign-out. */
+  static async flushLocal(
+    userId: string,
+    api: Api['backup'],
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted) return false
+    const db = await openUserDatabase(userId)
+    let backup: BackupService | undefined
+    const stop = () => backup?.stop()
+    try {
+      if (signal.aborted) return false
+      const stores = createStores(db, await Sealer.forDatabase(db))
+      backup = new BackupService(userId, stores, api)
+      await backup.loadKey()
+      if (signal.aborted) return false
+      signal.addEventListener('abort', stop)
+      return await backup.flush()
+    } finally {
+      signal.removeEventListener('abort', stop)
+      stop()
+      db.close()
+    }
+  }
+
   /** Resume recording before the hub can deliver messages. No network required. */
   async start(): Promise<void> {
+    await this.loadKey()
+    this.schedule()
+  }
+
+  private async loadKey(): Promise<void> {
     const state = await this.stores.backupState.get()
     if (!state?.recoveryKey) return
     this.keys = await deriveBackupKeys(parseRecoveryKey(state.recoveryKey))
     this.stores.setBackupRecording(true)
-    this.schedule()
   }
 
   stop(): void {
@@ -66,6 +97,24 @@ export class BackupService {
   async status(): Promise<'off' | 'on' | 'available'> {
     if (this.keys) return 'on'
     return (await this.api.get()) ? 'available' : 'off'
+  }
+
+  async shouldOfferRestore(fresh: boolean): Promise<boolean> {
+    if (this.keys) return false
+    const pending = (await this.stores.backupState.get())?.restorePending === true
+    if (!fresh && !pending) return false
+    // Persist before the network check: a reload during it also consumes freshDatabase.
+    if (!pending) await this.stores.backupState.setRestorePending(true)
+    if (this.stopped) return false
+    const status = await this.status().catch(() => null)
+    // Allow first-time offline startup, but a previously unanswered prompt still needs a choice.
+    if (status === null) return pending
+    if (status === 'off' && !this.stopped) await this.skipRestore()
+    return status === 'available' && !this.keys
+  }
+
+  skipRestore(): Promise<void> {
+    return this.stores.backupState.setRestorePending(false)
   }
 
   restore(

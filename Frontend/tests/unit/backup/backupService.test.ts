@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { createApi } from '@/core/api/endpoints'
 import { ApiError, type ApiClient } from '@/core/api/http'
+import { BackupService } from '@/core/backup/backupService'
 import { decryptRecord } from '@/core/backup/records'
 import { deriveBackupKeys, formatRecoveryKey, generateRecoveryKey } from '@/core/backup/recoveryKey'
 import { UnsyncedBackupError, type ChatApi, type ChatClient } from '@/core/chat/chatClient'
@@ -53,6 +54,38 @@ function gate() {
   const wait = new Promise<void>((r) => (release = r))
   return { wait, release }
 }
+
+test('stale startup flushes a sealed outbox without a chat client and stops the uploader', async () => {
+  await alice.backup.enable(raw)
+  await alice.stores.messages.add(message('pending'))
+  await world.stop(alice)
+  const stop = vi.spyOn(BackupService.prototype, 'stop')
+  const { signal } = new AbortController()
+  expect(await BackupService.flushLocal(alice.user.id, api.backup, signal)).toBe(true)
+  expect(await uploaded()).toMatchObject([{ localId: 'pending' }])
+  expect(stop).toHaveBeenCalledOnce()
+})
+
+test('tab loss stops a stale flush without acknowledging the pending record', async () => {
+  await alice.backup.enable(raw)
+  await alice.stores.messages.add(message('pending'))
+  await world.stop(alice)
+  const controller = new AbortController()
+  const blocked = gate()
+  const get = vi.spyOn(api.backup, 'get').mockImplementationOnce(async () => {
+    await blocked.wait
+    return null
+  })
+  const flushing = BackupService.flushLocal(alice.user.id, api.backup, controller.signal)
+  await vi.waitFor(() => expect(get).toHaveBeenCalled())
+  controller.abort()
+  expect(await flushing).toBe(false)
+  blocked.release()
+  expect(
+    await BackupService.flushLocal(alice.user.id, api.backup, new AbortController().signal),
+  ).toBe(true)
+  expect(await uploaded()).toMatchObject([{ localId: 'pending' }])
+})
 
 test('backup requests use the backend routes, bodies and page cursor', async () => {
   const request = vi.fn<ApiClient['request']>().mockResolvedValue(undefined)

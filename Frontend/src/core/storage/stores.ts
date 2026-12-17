@@ -124,10 +124,11 @@ export type SyncStore = {
 }
 
 export type BackupState = {
-  /** Formatted key, or empty when the only local preference is a dismissed card. */
+  /** Formatted key, or empty when only local preferences are stored. */
   recoveryKey: string
   nextSeq: number
   cardDismissed: boolean
+  restorePending?: boolean
 }
 
 export type RestoredMessage = { message: StoredMessage; updated: boolean }
@@ -137,6 +138,7 @@ export type BackupStateStore = {
   /** Install a key and optionally rebuild the queue, or remove both when turning off. */
   replace(state: BackupState | undefined, queueHistory?: boolean): Promise<void>
   restore(recoveryKey: string, records: BackupRecord[]): Promise<RestoredMessage[]>
+  setRestorePending(pending: boolean): Promise<void>
   dismissCard(): Promise<void>
 }
 
@@ -400,6 +402,21 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
           ? withLock('conv:' + partners[i], () => lock(i + 1))
           : exclusive(() => mergeHistory(recoveryKey, records))
       return lock(0)
+    },
+    setRestorePending(pending) {
+      return exclusive(async () => {
+        const state = await backupState.get()
+        // Never replace an installed key or rewind its counter, even if setup just finished.
+        if (state?.recoveryKey || !!state?.restorePending === pending) return
+        const sealed = await sealer.seal({
+          recoveryKey: '',
+          nextSeq: 1,
+          cardDismissed: false,
+          ...state,
+          restorePending: pending,
+        })
+        await db.backupState.put({ id: 'backup', sealed })
+      })
     },
     dismissCard() {
       return exclusive(async () => {
