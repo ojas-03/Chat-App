@@ -340,16 +340,29 @@ describe('backup recording', () => {
     expect(await stores.backupState.get()).toEqual(state)
   })
 
+  test('an update racing the initial snapshot wins over its waiting record', async () => {
+    await stores.messages.add(msg({ status: 'waiting' }))
+    await Promise.all([
+      stores.backupState.replace(state, true),
+      stores.messages.update('l1', { status: 'sent', serverId: 's1' }),
+    ])
+    expect((await stores.outbox.take(10)).map(({ record }) => record)).toMatchObject([
+      { localId: 'l1', status: 'waiting', seq: 7 },
+      { localId: 'l1', status: 'sent', serverId: 's1', seq: 8 },
+    ])
+  })
+
   test('only sealed history and state reach IndexedDB; concurrent writes share one sequence', async () => {
     await stores.backupState.replace(state)
+    const writes = [
+      await stores.prepare.message(msg({ localId: 'pending', kind: 'pending' })),
+      await stores.prepare.message(msg({ localId: 'in', direction: 'in', status: 'received' })),
+      await stores.prepare.message(msg({ localId: 'out', status: 'sent' })),
+    ]
     await Promise.all([
       stores.messages.add(msg({ status: 'waiting' })),
       stores.messages.add(msg({ localId: 'other', status: 'sent' })),
-      stores.commit([
-        await stores.prepare.message(msg({ localId: 'pending', kind: 'pending' })),
-        await stores.prepare.message(msg({ localId: 'in', direction: 'in', status: 'received' })),
-        await stores.prepare.message(msg({ localId: 'out', status: 'sent' })),
-      ]),
+      stores.commit(writes),
     ])
     const rows = await stores.outbox.take(10)
     expect(rows.map((r) => r.record.seq)).toEqual([7, 8, 9, 10])
