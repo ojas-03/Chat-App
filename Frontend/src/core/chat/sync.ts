@@ -13,13 +13,13 @@ export type SyncDeps = {
     messages: Pick<Api['messages'], 'list'>
   }
   stores: Pick<Stores, 'messages' | 'sync'>
-  pipeline: Pick<MessagePipeline, 'receive' | 'cutoff'>
+  pipeline: Pick<MessagePipeline, 'receive'>
 }
 
 /**
  * Fetches what arrived while this device was away: every conversation whose last activity
- * differs from its sync marker is paged newest first down to the marker (or, without one, the key
- * creation cutoff), then received oldest first, as the ratchet needs. Known messages above the
+ * differs from its sync marker is paged newest first down to the marker (all history without
+ * one), then received oldest first, as the ratchet needs. Known messages above the
  * marker are skipped, not a stopping point: a live message stored before sync reaches the
  * conversation must not hide older ones. Conversations run one at a time; one that fails keeps
  * its marker and is retried by the next sync. Rejects if the conversation list cannot be loaded,
@@ -56,16 +56,13 @@ async function loadConversations(deps: SyncDeps): Promise<ConversationDto[]> {
   return all
 }
 
-/** Unknown messages from the marker (inclusive, for ties) and the cutoff on, oldest first. */
+/** Unknown messages from the marker (inclusive, for ties) on, oldest first. */
 async function collectNew(
   deps: SyncDeps,
   partnerId: string,
   marker: string | undefined,
 ): Promise<MessageDto[]> {
-  const floor = Math.max(
-    deps.pipeline.cutoff,
-    marker === undefined ? -Infinity : Date.parse(marker),
-  )
+  const floor = marker === undefined ? -Infinity : Date.parse(marker)
   const found: MessageDto[] = []
   let cursor: string | undefined
   do {

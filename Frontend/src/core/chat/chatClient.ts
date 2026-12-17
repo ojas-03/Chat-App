@@ -85,7 +85,6 @@ export class ChatClient extends Emitter<ChatEvents> {
     private readonly db: UserDatabase,
     readonly stores: Stores,
     private readonly keyManager: KeyManager,
-    keysCreatedAt: number,
   ) {
     super()
     this.user = opts.user
@@ -108,7 +107,6 @@ export class ChatClient extends Emitter<ChatEvents> {
       uploadImage: (image) => opts.api.messages.uploadImage(image),
       displayName: (id) => this.displayName(id),
       me: opts.user.id,
-      keysCreatedAt,
       now: opts.serverNow ?? this.now,
       events: this,
     })
@@ -128,9 +126,8 @@ export class ChatClient extends Emitter<ChatEvents> {
     const db = await openUserDatabase(opts.user.id)
     try {
       const stores = createStores(db, await Sealer.forDatabase(db))
-      // Server time: the key creation cutoff is compared with server message timestamps.
       const keyManager = new KeyManager(opts.user.id, stores, opts.api.keys, serverNow)
-      const { created, createdAt } = await keyManager.ensureKeys()
+      const { created } = await keyManager.ensureKeys()
       // A browser replaced elsewhere must not run (its first new chat would re-assert the old
       // identity to partners), even with no upload due. Offline, it starts: the check repeats
       // before every new outbound session and every upload.
@@ -140,7 +137,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       // Offline, local history still opens: top-up runs again on every connect.
       await keyManager.topUpPrekeys().catch(ignoreUnlessStale)
       await keyManager.rotateSignedPrekeyIfDue().catch(ignoreUnlessStale)
-      const client = new ChatClient(opts, db, stores, keyManager, createdAt)
+      const client = new ChatClient(opts, db, stores, keyManager)
       client.track(client.connect())
       return client
     } catch (e) {

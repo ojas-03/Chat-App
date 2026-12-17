@@ -27,9 +27,6 @@ export type ChatEvents = {
   connection: [ConnectionState]
 }
 
-/** Clock-skew allowance: older messages were encrypted for an earlier identity of this account. */
-export const KEY_CREATION_SKEW_MS = 5 * 60 * 1000
-
 // Backend ValidationLimits.MaxImageBytes and CloudinaryImageStorage's allowed content types.
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 export const IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
@@ -88,8 +85,6 @@ export type PipelineDeps = {
   /** A partner's name for system lines. Never rejects. */
   displayName(userId: string): Promise<string>
   me: string
-  /** When this device's keys were created, in server time (ms). */
-  keysCreatedAt: number
   /** Estimated server time (ms), for local timestamps that sort among the server's. */
   now: () => number
   events: Pick<Emitter<ChatEvents>, 'emit'>
@@ -119,8 +114,6 @@ function orderTime(sentAt: string | undefined, serverAt: string): string {
  * ratchet state it consumed, so a failure loses neither: the next sync fetches it again.
  */
 export class MessagePipeline {
-  /** Server-time messages created before this (ms) are skipped. */
-  readonly cutoff: number
   /** Own messages whose hub call is in flight in this instance. */
   private readonly inFlight = new Set<string>()
   /** Public calls in progress; `close` waits for them. */
@@ -131,9 +124,7 @@ export class MessagePipeline {
   /** The last local timestamp handed out (ms). */
   private lastLocalTime = -Infinity
 
-  constructor(private readonly deps: PipelineDeps) {
-    this.cutoff = deps.keysCreatedAt - KEY_CREATION_SKEW_MS
-  }
+  constructor(private readonly deps: PipelineDeps) {}
 
   /**
    * Encrypts and stores the message as *sending* in one transaction, then sends it; resolves
@@ -293,7 +284,6 @@ export class MessagePipeline {
       let noSession = false
       const stored = await this.locked(partnerId, async () => {
         if (await this.deps.stores.messages.isKnown(dto.id)) return null
-        if (Date.parse(dto.createdAt) < this.cutoff) return null
         if (outgoing) return this.receiveOwn(partnerId, dto)
         const r = await this.receiveIncoming(partnerId, dto)
         noSession = r.noSession
@@ -448,7 +438,7 @@ export class MessagePipeline {
       serverId: dto.id,
       conversationId: partnerId,
       direction: 'out',
-      kind: dto.imageUrl !== null ? 'image' : 'unavailable',
+      kind: dto.text === null ? 'image' : 'unavailable',
       imageUrl: dto.imageUrl ?? undefined,
       status: 'sent',
       createdAt: dto.createdAt,

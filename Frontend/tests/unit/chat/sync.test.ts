@@ -113,7 +113,7 @@ test('a second sync with nothing new does not page past the marker', async () =>
 
   let lists = listsBy(bobId)
   await bob.sync()
-  expect(listsBy(bobId) - lists).toBe(2) // no marker yet: down to the cutoff
+  expect(listsBy(bobId) - lists).toBe(2) // no marker yet: all history
 
   lists = listsBy(bobId)
   await bob.sync()
@@ -164,7 +164,7 @@ test.each(['live message from the partner', 'reply sent by this device'])(
   },
 )
 
-test('with no marker, sync pages down to the cutoff past an already known newer message', async () => {
+test('with no marker, sync pages past an already known newer message', async () => {
   const alice = await world.start('alice')
   const bob = await world.start('bob')
   const bobId = bob.user.id
@@ -188,26 +188,24 @@ test('with no marker, sync pages down to the cutoff past an already known newer 
   ])
 })
 
-test('messages older than key creation minus 5 minutes are skipped', async () => {
-  const t0 = world.clock
-  const alice = await world.start('alice')
+test("first sync fetches messages older than this browser's keys", async () => {
+  const aliceId = world.addUser('alice')
   const bobId = world.addUser('bob')
-  const cutoff = t0 + 10 * MINUTE - 5 * MINUTE
-  world.backend.post(alice.user.id, bobId, 'ancient', null, t0)
-  world.backend.post(alice.user.id, bobId, 'just too old', null, cutoff - 1)
-  const kept = world.backend.post(alice.user.id, bobId, 'in the window', null, cutoff)
+  const old = range(55, 'old').map((text) => world.backend.post(bobId, aliceId, text))
+  const image = world.backend.post(aliceId, bobId, null, 'https://img.test/1')
+  const caption = world.backend.post(bobId, aliceId, 'old caption', 'https://img.test/2')
 
-  world.clock = t0 + 10 * MINUTE
+  world.clock += 24 * 60 * MINUTE
   const bob = await world.start('bob')
   await world.settle()
-
-  expect((await chat(bob, alice.user.id)).map((m) => [m.serverId, m.kind])).toEqual([
-    [kept.id, 'undecryptable'],
+  expect(listsBy(bobId)).toBe(2)
+  expect((await chat(bob, aliceId)).map((m) => [m.serverId, m.kind])).toEqual([
+    ...old.map((m) => [m.id, 'unavailable']),
+    [image.id, 'image'],
+    [caption.id, 'unavailable'],
   ])
-  const late = world.backend.post(alice.user.id, bobId, 'old but pushed live', null, cutoff - 1)
-  await world.settle()
-  expect(await bob.pipeline.receive(late)).toBeNull()
-  expect(await chat(bob, alice.user.id)).toHaveLength(1)
+  expect(await bob.stores.resendQueue.count('queued')).toBe(0)
+  expect(await bob.stores.resendQueue.count('requested')).toBe(0)
 })
 
 test('one failing conversation in sync does not block the others', async () => {
@@ -252,7 +250,7 @@ test.each([
       sync: { get: () => Promise.resolve(undefined), set: vi.fn<() => Promise<void>>() },
       messages: { isKnown: () => Promise.resolve(false) },
     } as never,
-    pipeline: { cutoff: 0, receive: vi.fn<() => Promise<null>>() } as never,
+    pipeline: { receive: vi.fn<() => Promise<null>>() },
   })
   await expect(run).rejects.toBeInstanceOf(error().constructor)
   expect(list).toHaveBeenCalledOnce()
@@ -417,21 +415,28 @@ describe.each([
   ['10 minutes fast', 10 * MINUTE],
   ['10 minutes slow', -10 * MINUTE],
 ])('with a local clock %s', (_name, skew) => {
-  test('the key cutoff uses server time', async () => {
+  test('an old live delivery is stored even with clock skew', async () => {
     world.skewMs = skew
     const alice = await world.start('alice')
     const bobId = world.addUser('bob')
-    const t0 = world.clock
-    // Seven minutes before bob's keys exist: encrypted for an identity bob never had.
-    const stale = world.backend.post(alice.user.id, bobId, 'too old', null, t0 - 7 * MINUTE)
     const bob = await world.start('bob')
     await world.settle()
+    const old = world.backend.post(
+      alice.user.id,
+      bobId,
+      null,
+      'https://img.test/1',
+      world.clock - 7 * MINUTE,
+    )
     world.clock += 1000
     await alice.pipeline.sendText(bobId, 'fresh')
     await world.settle()
 
     const atBob = await chat(bob, alice.user.id)
-    expect(atBob.map((m) => [m.kind, m.body])).toEqual([['text', 'fresh']])
-    expect(await bob.stores.messages.getByServerId(stale.id)).toBeUndefined()
+    expect(atBob.map((m) => [m.kind, m.body])).toEqual([
+      ['image', undefined],
+      ['text', 'fresh'],
+    ])
+    expect(atBob[0]!.createdAt).toBe(old.createdAt)
   })
 })
