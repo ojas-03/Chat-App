@@ -10,12 +10,23 @@ import ConversationList from './ConversationList.vue'
 import NewChatDialog from './NewChatDialog.vue'
 import ProfileDialog from './ProfileDialog.vue'
 
+const emit = defineEmits<{ backup: [] }>()
 const session = useSessionStore()
 const chat = useChatStore()
 const menuOpen = ref(false)
 const newChatOpen = ref(false)
 const profileOpen = ref(false)
 const settingsButton = ref<HTMLButtonElement | null>(null)
+
+function closeMenu() {
+  menuOpen.value = false
+  settingsButton.value?.focus()
+}
+
+function openBackup() {
+  closeMenu()
+  emit('backup')
+}
 
 function openProfile() {
   menuOpen.value = false
@@ -61,7 +72,7 @@ const iconButton =
         <div
           v-if="menuOpen"
           class="absolute right-0 z-10 mt-1 w-40 rounded-md bg-white py-1 shadow-lg"
-          @keydown.esc="menuOpen = false"
+          @keydown.esc="closeMenu"
         >
           <button
             type="button"
@@ -73,6 +84,13 @@ const iconButton =
           <button
             type="button"
             class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
+            @click="openBackup"
+          >
+            Backup
+          </button>
+          <button
+            type="button"
+            class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
             @click="session.signOut()"
           >
             Sign out
@@ -80,6 +98,7 @@ const iconButton =
         </div>
       </div>
     </header>
+    <slot />
     <ConversationList
       :conversations="chat.conversations"
       :active-id="chat.activePartnerId"
