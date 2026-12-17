@@ -175,7 +175,8 @@ test('narrow window shows one pane with a back button', async ({ browser }) => {
   try {
     await expect(back).toBeVisible()
     await expect(alice.getByRole('heading', { name: 'Chats' })).toBeHidden()
-    await back.click()
+    // The CDP scale changes physical hit coordinates; use the button's keyboard action.
+    await back.press('Enter')
     await expect(alice.getByRole('heading', { name: 'Chats' })).toBeVisible()
     await expect(back).toBeHidden()
   } finally {
