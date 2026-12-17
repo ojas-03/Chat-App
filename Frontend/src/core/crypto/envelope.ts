@@ -86,11 +86,13 @@ function optionalString(v: unknown): string | undefined {
   return v
 }
 
-/** Recognise even an old or damaged fulfilment: its own id must never be requested. */
-export function resendOf(text: string): string | undefined {
+/** Even a damaged fulfilment must not be requested. Null means a malformed v2 marker. */
+export function resendOf(text: string): string | null | undefined {
   try {
     const raw: unknown = JSON.parse(text)
-    if (isObject(raw) && raw.v === 2 && typeof raw.ro === 'string') return raw.ro
+    if (isObject(raw) && raw.v === 2 && 'ro' in raw) {
+      return typeof raw.ro === 'string' && raw.ro ? raw.ro : null
+    }
   } catch {
     // Non-envelope: handle as an unreadable original.
   }

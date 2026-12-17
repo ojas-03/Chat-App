@@ -117,6 +117,8 @@ export class MessagePipeline {
   /** `retryWaiting` runs per partner; `again` asks it for one more pass. */
   private readonly retrying = new Map<string, { again: boolean; done: Promise<void> }>()
   private closed = false
+  /** One identity per client lifetime. Do not unseal and hash its key for every history row. */
+  private fingerprint?: string
   /** The last local timestamp handed out (ms). */
   private lastLocalTime = -Infinity
 
@@ -280,8 +282,14 @@ export class MessagePipeline {
       if (!outgoing && dto.receiverId !== this.deps.me) return null
       return this.locked(partnerId, async () => {
         if (await this.deps.stores.messages.isKnown(dto.id)) return null
+        const ro = dto.text === null ? undefined : resendOf(dto.text)
+        // Ignore malformed markers and our own copies, including echoes and fresh history.
+        if (ro === null || (outgoing && ro !== undefined)) {
+          await this.deps.stores.messages.markKnown(dto.id)
+          return null
+        }
         if (outgoing) return this.receiveOwn(partnerId, dto)
-        return this.receiveIncoming(partnerId, dto)
+        return this.receiveIncoming(partnerId, dto, ro)
       })
     })
   }
@@ -296,6 +304,41 @@ export class MessagePipeline {
         const current = await messages.get(row.localId)
         if (current?.kind === 'pending') await this.patch(current, { kind: 'lost' })
       })
+    })
+  }
+
+  /**
+   * Send an answer without creating a second outgoing row. Never trust a request as proof of
+   * authorship or of the intended recipient. False means the original is unavailable here;
+   * a failed send throws so the request stays open.
+   */
+  resendOriginal(serverId: string, requesterId: string, restart: boolean): Promise<boolean> {
+    return this.run(async () => {
+      const { sessions, stores } = this.deps
+      // Wait for an in-flight image/waiting send to store its id before looking it up.
+      const row = await this.locked(requesterId, () => stores.messages.getByServerId(serverId))
+      if (
+        !row ||
+        row.direction !== 'out' ||
+        row.conversationId !== requesterId ||
+        row.status !== 'sent' ||
+        (row.envelope !== undefined && resendOf(row.envelope) !== undefined) ||
+        !((row.kind === 'text' && row.body !== undefined) || (row.kind === 'image' && row.imageUrl))
+      ) {
+        return false
+      }
+
+      if (restart) await sessions.restartSession(requesterId)
+      const text = await sessions.encrypt(requesterId, {
+        type: 'text',
+        body: row.body ?? '',
+        imageUrl: row.imageUrl,
+        resendOf: serverId,
+        sentAt: row.createdAt,
+      })
+      const dto = await this.transmit(requesterId, { text })
+      await stores.messages.markKnown(dto.id)
+      return true
     })
   }
 
@@ -426,13 +469,8 @@ export class MessagePipeline {
   }
 
   /** Own message from another device, the echo, or sync: match it to a pending local one. */
-  private async receiveOwn(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
+  private async receiveOwn(partnerId: string, dto: MessageDto): Promise<StoredMessage> {
     if (dto.text !== null) {
-      // Includes echoes before the send result and our own history on a new device.
-      if (resendOf(dto.text) !== undefined) {
-        await this.deps.stores.messages.markKnown(dto.id)
-        return null
-      }
       const pending = await this.deps.stores.messages.findPendingByEnvelope(partnerId, dto.text)
       if (pending) {
         // A resent waiting message keeps its original time, as when its result arrives.
@@ -456,7 +494,11 @@ export class MessagePipeline {
   }
 
   /** Call inside the conversation lock. */
-  private async receiveIncoming(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
+  private async receiveIncoming(
+    partnerId: string,
+    dto: MessageDto,
+    ro: string | undefined,
+  ): Promise<StoredMessage | null> {
     const { sessions, stores, events } = this.deps
     const isImage = dto.imageUrl !== null
     const row: StoredMessage = {
@@ -472,10 +514,10 @@ export class MessagePipeline {
     }
     if (dto.text === null) return this.add(row)
 
-    const ro = resendOf(dto.text)
     // v1 has no `to`: still try it. A different v2 identity must not disturb a live session.
     const to = sessions.recipientOf(dto.text)
-    if (to !== undefined && to !== (await sessions.ownFingerprint())) {
+    if (to !== undefined) this.fingerprint ??= await sessions.ownFingerprint()
+    if (to !== undefined && to !== this.fingerprint) {
       this.deps.checkStale()
       return this.unreadable(row, ro)
     }
@@ -561,12 +603,13 @@ export class MessagePipeline {
     const { stores } = this.deps
     writes.push({ table: 'knownIds', put: { serverId: dto.id } })
     const original = ro && payload?.resendOf === ro && (await stores.messages.getByServerId(ro))
-    if (
-      !original ||
-      original.direction !== 'in' ||
-      original.conversationId !== dto.senderId ||
-      (original.kind !== 'pending' && original.kind !== 'lost')
-    ) {
+    if (!original || original.direction !== 'in' || original.conversationId !== dto.senderId) {
+      await stores.commit(writes)
+      return null
+    }
+    // Even if restore beat this answer, its request is finished and no longer takes a slot.
+    writes.push({ table: 'resendQueue', delete: ro })
+    if (original.kind !== 'pending' && original.kind !== 'lost') {
       await stores.commit(writes)
       return null
     }
@@ -576,7 +619,7 @@ export class MessagePipeline {
       body: payload.body,
       imageUrl: payload.imageUrl,
     }
-    await this.commitWith([...writes, { table: 'resendQueue', delete: ro }], filled)
+    await this.commitWith(writes, filled)
     return filled
   }
 

@@ -1,7 +1,9 @@
 import type { Api } from '../api/endpoints'
 import { ApiError } from '../api/http'
+import type { ResendRequestDto } from '../api/types'
+import { NoBundleError } from '../crypto/sessionManager'
 import type { PreparedWrite, Stores } from '../storage/stores'
-import type { MessagePipeline } from './pipeline'
+import { RecipientKeysChangedError, type MessagePipeline } from './pipeline'
 
 const MAX_OPEN = 500
 const BATCH = 100
@@ -55,11 +57,20 @@ export class ResendCoordinator {
         const check = this.checkRequests
         this.checkRequests = false
         try {
-          if (check) {
-            const { unavailable } = await this.api.list()
-            await this.applyUnavailable(unavailable)
-          }
+          const requests = check ? await this.api.list() : undefined
+          if (requests) await this.applyUnavailable(requests.unavailable)
           await this.sendRequests()
+          if (requests) {
+            const complete = await this.answer(requests.toFulfil)
+            // GET caps both lists at 500. Drain a full page, but don't spin on a rejected send.
+            if (
+              complete &&
+              (requests.toFulfil.length === MAX_OPEN || requests.unavailable.length === MAX_OPEN)
+            ) {
+              this.again = true
+              this.checkRequests = true
+            }
+          }
         } catch {
           // Offline or stopped. Unfinished work stays on disk or on the server for next time.
         }
@@ -67,6 +78,36 @@ export class ResendCoordinator {
     } finally {
       this.running = null
     }
+  }
+
+  private async answer(requests: ResendRequestDto[]): Promise<boolean> {
+    const restarted = new Set<string>()
+    const waiting = new Set<string>()
+    for (const { messageId, requesterId } of requests) {
+      if (!this.active()) return false
+      if (waiting.has(requesterId)) continue
+      try {
+        const sent = await this.pipeline.resendOriginal(
+          messageId,
+          requesterId,
+          !restarted.has(requesterId),
+        )
+        if (sent) {
+          restarted.add(requesterId)
+          await this.remove(messageId)
+        } else {
+          await this.api.unavailable(messageId)
+        }
+      } catch (e) {
+        // No current keys: keep the server's requests, not a second local waiting message.
+        if (e instanceof RecipientKeysChangedError || e instanceof NoBundleError) {
+          waiting.add(requesterId)
+        } else if (!(e instanceof ApiError && e.status === 404)) {
+          throw e
+        }
+      }
+    }
+    return waiting.size === 0
   }
 
   private async sendRequests(): Promise<void> {

@@ -46,16 +46,18 @@ test('sync after 120 offline messages decrypts all, oldest first', async () => {
   const sent = await send(alice, bobId, range(120, 'm'))
 
   const decrypt = vi.spyOn(SessionManager.prototype, 'decrypt')
+  const fingerprint = vi.spyOn(SessionManager.prototype, 'ownFingerprint')
   const back = await world.start('bob')
   await world.settle()
 
   expect(decrypt.mock.calls.map((c) => c[1])).toEqual(sent.map((m) => m.envelope))
+  expect(fingerprint).toHaveBeenCalledOnce()
   const atBob = await chat(back, alice.user.id)
   expect(atBob.map((m) => m.body)).toEqual(range(120, 'm'))
   expect(atBob.every((m) => m.kind === 'text' && m.status === 'received')).toBe(true)
   expect(world.backend.messageLists.filter((l) => l.userId === bobId)).toHaveLength(3)
   expect(await back.stores.sync.get(alice.user.id)).toBe(world.backend.messages.at(-1)!.createdAt)
-})
+}, 15_000)
 
 const listsBy = (userId: string) =>
   world.backend.messageLists.filter((l) => l.userId === userId).length

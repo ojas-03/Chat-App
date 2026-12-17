@@ -246,8 +246,11 @@ export class ChatClient extends Emitter<ChatEvents> {
       hub.on('message', (m) => {
         this.track(
           this.pipeline.receive(m).then((row) => {
-            // New placeholder or a fill in place: send requests now, not just on reconnect.
-            if (row?.direction === 'in' && (row.kind === 'pending' || row.serverId !== m.id)) {
+            // A placeholder needs a request; an answer (even after restore) can free a slot.
+            if (
+              m.receiverId === this.user.id &&
+              (row?.kind === 'pending' || row?.serverId !== m.id)
+            ) {
               return this.resends.pump()
             }
           }),
