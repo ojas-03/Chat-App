@@ -1,11 +1,14 @@
 import Dexie from 'dexie'
+import { recordFor, type BackupRecord } from '../backup/records'
 import type { KeyPair } from '../crypto/primitives'
 import type { X3dhHeader } from '../crypto/envelope'
 import type { RatchetState } from '../crypto/ratchet'
+import { withLock } from '../locks'
 import type {
   IdentityRow,
   KnownIdRow,
   MessageRow,
+  OutboxRow,
   ResendQueueRow,
   SessionRow,
   UserDatabase,
@@ -120,6 +123,26 @@ export type SyncStore = {
   set(conversationId: string, iso: string): Promise<void>
 }
 
+export type BackupState = {
+  /** Formatted key, or empty when the only local preference is a dismissed card. */
+  recoveryKey: string
+  nextSeq: number
+  cardDismissed: boolean
+}
+
+export type BackupStateStore = {
+  get(): Promise<BackupState | undefined>
+  /** Install a key and optionally rebuild the queue, or remove both when turning off. */
+  replace(state: BackupState | undefined, queueHistory?: boolean): Promise<void>
+  dismissCard(): Promise<void>
+}
+
+export type OutboxStore = {
+  take(limit: number): Promise<{ id: number; record: BackupRecord }[]>
+  remove(ids: number[]): Promise<void>
+  count(): Promise<number>
+}
+
 /**
  * One write for `Stores.commit`, sealed ahead of time: a WebCrypto await inside an IndexedDB
  * transaction would let the transaction auto-commit half done.
@@ -150,6 +173,9 @@ export type Stores = {
   messages: MessageStore
   sync: SyncStore
   resendQueue: ResendQueueStore
+  backupState: BackupStateStore
+  outbox: OutboxStore
+  setBackupRecording(on: boolean): void
   prepare: WritePreparer
   /** Applies prepared writes in order, in one read-write transaction: all of them or none. */
   commit(writes: readonly PreparedWrite[]): Promise<void>
@@ -248,19 +274,89 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     return { ...clear, ...fields } as StoredMessage
   }
 
-  const messages: MessageStore = {
-    async add(m) {
-      await db.messages.put(await toRow(m))
+  // This lock spans *preparation* as well as commit. No other conversation can reuse nextSeq,
+  // and an enable sees each write either in its snapshot or afterwards with recording on.
+  const exclusive = <T>(fn: () => Promise<T>) => withLock(`messages:${db.name}`, fn)
+  let recording = false
+  function setBackupRecording(on: boolean) {
+    recording = on
+  }
+
+  // No WebCrypto inside a transaction. Limit concurrent unseals when rebuilding all history.
+  async function prepareRecords(state: BackupState, rows: MessageRow[]): Promise<OutboxRow[]> {
+    const out: OutboxRow[] = []
+    for (let i = 0; i < rows.length; i += 100) {
+      const batch = await Promise.all(rows.slice(i, i + 100).map(fromRow))
+      const records: BackupRecord[] = []
+      for (const m of batch) {
+        const record = recordFor(m, state.nextSeq)
+        if (!record) continue
+        records.push(record)
+        state.nextSeq++
+      }
+      const sealed = await Promise.all(records.map((r) => sealer.seal(r)))
+      for (const value of sealed) out.push({ sealed: value })
+    }
+    return out
+  }
+
+  const backupState: BackupStateStore = {
+    async get() {
+      const row = await db.backupState.get('backup')
+      return row && sealer.open<BackupState>(row.sealed)
     },
-    async update(localId, patch) {
-      const row = await db.messages.get(localId)
-      if (!row) return
-      const current = await fromRow(row)
-      const merged: StoredMessage = { ...current, ...patch, localId }
-      const touchesSealed = SEALED_FIELDS.some((f) => f in patch)
-      const next = await toRow(merged)
-      if (!touchesSealed) next.sealed = row.sealed
-      await db.messages.put(next)
+    replace(value, queueHistory = false) {
+      return exclusive(async () => {
+        const state = value && { ...value }
+        const records =
+          state && queueHistory ? await prepareRecords(state, await db.messages.toArray()) : []
+        const sealed = state && (await sealer.seal(state))
+        await db.transaction('rw', db.backupState, db.outbox, async () => {
+          if (!state || queueHistory) await db.outbox.clear()
+          if (records.length) await db.outbox.bulkAdd(records)
+          if (sealed) await db.backupState.put({ id: 'backup', sealed })
+          else await db.backupState.delete('backup')
+        })
+        setBackupRecording(!!state?.recoveryKey)
+      })
+    },
+    dismissCard() {
+      return exclusive(async () => {
+        const state = (await backupState.get()) ?? { recoveryKey: '', nextSeq: 1 }
+        const sealed = await sealer.seal({ ...state, cardDismissed: true })
+        await db.backupState.put({ id: 'backup', sealed })
+      })
+    },
+  }
+
+  const outbox: OutboxStore = {
+    async take(limit) {
+      // A flush must also see writes currently sealing, not just those already in IndexedDB.
+      const rows = await exclusive(() => db.outbox.limit(limit).toArray())
+      return Promise.all(
+        rows.map(async ({ id, sealed }) => ({
+          id: id!,
+          record: await sealer.open<BackupRecord>(sealed),
+        })),
+      )
+    },
+    remove: (ids) => db.outbox.bulkDelete(ids),
+    count: () => exclusive(() => db.outbox.count()),
+  }
+
+  const messages: MessageStore = {
+    add(m) {
+      return exclusive(async () => apply([{ table: 'messages', put: await toRow(m) }]))
+    },
+    update(localId, patch) {
+      return exclusive(async () => {
+        const row = await db.messages.get(localId)
+        if (!row) return
+        const merged = { ...(await fromRow(row)), ...patch, localId }
+        const next = await toRow(merged)
+        if (!SEALED_FIELDS.some((f) => f in patch)) next.sealed = row.sealed
+        await apply([{ table: 'messages', put: next }])
+      })
     },
     async get(localId) {
       const row = await db.messages.get(localId)
@@ -394,15 +490,42 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
 
   async function commit(writes: readonly PreparedWrite[]): Promise<void> {
     if (writes.length === 0) return
-    const tables = [...new Set(writes.map((w) => w.table))].map((t) => db.table(t))
+    if (writes.some((w) => w.table === 'messages')) return exclusive(() => apply(writes))
+    return apply(writes)
+  }
+
+  async function apply(writes: readonly PreparedWrite[]): Promise<void> {
+    const tables = [...new Set<string>(writes.map((w) => w.table))]
+    const rows = writes.flatMap((w) => (w.table === 'messages' ? [w.put] : []))
+    if (rows.length) tables.push('outbox', 'backupState')
+    const state = recording && rows.length ? await backupState.get() : undefined
+    if (recording && rows.length && !state?.recoveryKey) throw new Error('Missing backup state')
+    const records = state ? await prepareRecords(state, rows) : []
+    const sealed = records.length ? await sealer.seal(state) : undefined
     await db.transaction('rw', tables, async () => {
       for (const w of writes) {
         const table = db.table(w.table)
         if ('put' in w) await table.put(w.put)
         else await table.delete(w.delete)
       }
+      if (sealed) {
+        await db.outbox.bulkAdd(records)
+        await db.backupState.put({ id: 'backup', sealed })
+      }
     })
   }
 
-  return { keys, sessions, identities, messages, sync, resendQueue, prepare, commit }
+  return {
+    keys,
+    sessions,
+    identities,
+    messages,
+    sync,
+    resendQueue,
+    prepare,
+    commit,
+    backupState,
+    outbox,
+    setBackupRecording,
+  }
 }

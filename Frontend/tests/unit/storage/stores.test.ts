@@ -14,6 +14,7 @@ import {
   type Stores,
 } from '@/core/storage/stores'
 import { DecryptError, generateX25519KeyPair } from '@/core/crypto/primitives'
+import { formatRecoveryKey, generateRecoveryKey } from '@/core/backup/recoveryKey'
 
 let db: UserDatabase
 let sealer: Sealer
@@ -292,6 +293,74 @@ describe('prepared writes', () => {
     await stores.messages.add(msg({ localId: 'c1', conversationId: 'c', createdAt: at(0) }))
     const latest = await stores.messages.latestPerConversation()
     expect(latest.map((m) => m.localId).sort()).toEqual(['a2', 'b1', 'c1'])
+  })
+})
+
+describe('backup recording', () => {
+  const state = {
+    recoveryKey: formatRecoveryKey(generateRecoveryKey()),
+    nextSeq: 7,
+    cardDismissed: true,
+  }
+
+  test('records are not written while backup is off', async () => {
+    await stores.messages.add(msg({ status: 'waiting' }))
+    await stores.messages.update('l1', { status: 'sent' })
+    await stores.commit([await stores.prepare.message(msg({ status: 'sent' }))])
+    expect(await stores.outbox.count()).toBe(0)
+    expect(await stores.backupState.get()).toBeUndefined()
+  })
+
+  test('a stored message and its outbox record commit together', async () => {
+    await stores.backupState.replace(state)
+    db.outbox.hook('creating', () => {
+      throw new Error('outbox full')
+    })
+    await expect(stores.messages.add(msg({ status: 'waiting' }))).rejects.toThrow('outbox full')
+    expect(await stores.messages.get('l1')).toBeUndefined()
+    await stores.messages.add(msg())
+    await expect(stores.messages.update('l1', { status: 'sent' })).rejects.toThrow('outbox full')
+    expect(await stores.messages.get('l1')).toEqual(msg())
+    expect(await stores.backupState.get()).toEqual(state)
+  })
+
+  test('ratchet, message, outbox and counter roll back together', async () => {
+    await stores.backupState.replace(state)
+    const writes = [
+      await stores.prepare.session({ partnerId: 'p' } as SessionRecord),
+      await stores.prepare.message(msg({ direction: 'in', status: 'received' })),
+    ]
+    db.backupState.hook('updating', () => {
+      throw new Error('counter failed')
+    })
+    await expect(stores.commit(writes)).rejects.toThrow('counter failed')
+    expect(await stores.sessions.get('p')).toBeUndefined()
+    expect(await stores.messages.get('l1')).toBeUndefined()
+    expect(await stores.outbox.count()).toBe(0)
+    expect(await stores.backupState.get()).toEqual(state)
+  })
+
+  test('only sealed history and state reach IndexedDB; concurrent writes share one sequence', async () => {
+    await stores.backupState.replace(state)
+    await Promise.all([
+      stores.messages.add(msg({ status: 'waiting' })),
+      stores.messages.add(msg({ localId: 'other', status: 'sent' })),
+      stores.commit([
+        await stores.prepare.message(msg({ localId: 'pending', kind: 'pending' })),
+        await stores.prepare.message(msg({ localId: 'in', direction: 'in', status: 'received' })),
+        await stores.prepare.message(msg({ localId: 'out', status: 'sent' })),
+      ]),
+    ])
+    const rows = await stores.outbox.take(10)
+    expect(rows.map((r) => r.record.seq)).toEqual([7, 8, 9, 10])
+    expect(await stores.backupState.get()).toEqual({ ...state, nextSeq: 11 })
+    expect(Object.keys((await db.backupState.get('backup'))!).sort()).toEqual(['id', 'sealed'])
+    expect(Object.keys((await db.outbox.toArray())[0]!).sort()).toEqual(['id', 'sealed'])
+    await stores.outbox.remove([rows[0]!.id])
+    expect(await stores.outbox.take(2)).toEqual(rows.slice(1, 3))
+    stores.setBackupRecording(false)
+    await stores.messages.update('l1', { status: 'sent' })
+    expect(await stores.outbox.count()).toBe(3)
   })
 })
 
