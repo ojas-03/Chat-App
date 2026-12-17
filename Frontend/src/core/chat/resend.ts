@@ -57,22 +57,11 @@ export class ResendCoordinator {
         const check = this.checkRequests
         this.checkRequests = false
         try {
-          const requests = check ? await this.api.list() : undefined
-          if (requests) await this.applyUnavailable(requests.unavailable)
-          await this.sendRequests()
-          if (requests) {
-            const complete = await this.answer(requests.toFulfil)
-            // GET caps both lists at 500. Drain a full page, but don't spin on a rejected send.
-            if (
-              complete &&
-              (requests.toFulfil.length === MAX_OPEN || requests.unavailable.length === MAX_OPEN)
-            ) {
-              this.again = true
-              this.checkRequests = true
-            }
-          }
+          if (check) await this.drain()
+          else await this.sendRequests()
         } catch {
-          // Offline or stopped. Unfinished work stays on disk or on the server for next time.
+          // Retry a failed server check on the next trigger, not immediately in a tight loop.
+          if (check) this.checkRequests = true
         }
       }
     } finally {
@@ -80,9 +69,27 @@ export class ResendCoordinator {
     }
   }
 
-  private async answer(requests: ResendRequestDto[]): Promise<boolean> {
+  private async drain(): Promise<void> {
+    // A requester only needs one fresh session (or one failed attempt) across all pages.
     const restarted = new Set<string>()
     const waiting = new Set<string>()
+    while (this.active()) {
+      const { toFulfil, unavailable } = await this.api.list()
+      await this.applyUnavailable(unavailable)
+      await this.sendRequests()
+      const progress = await this.answer(toFulfil, restarted, waiting)
+      // GET has no cursor. Removing even one answer can uncover the next request. The
+      // unavailable list is capped independently, even if every requester is blocked.
+      if (unavailable.length < MAX_OPEN && (toFulfil.length < MAX_OPEN || !progress)) return
+    }
+  }
+
+  private async answer(
+    requests: ResendRequestDto[],
+    restarted: Set<string>,
+    waiting: Set<string>,
+  ): Promise<boolean> {
+    let progress = false
     for (const { messageId, requesterId } of requests) {
       if (!this.active()) return false
       if (waiting.has(requesterId)) continue
@@ -98,6 +105,7 @@ export class ResendCoordinator {
         } else {
           await this.api.unavailable(messageId)
         }
+        progress = true
       } catch (e) {
         // No current keys: keep the server's requests, not a second local waiting message.
         if (e instanceof RecipientKeysChangedError || e instanceof NoBundleError) {
@@ -107,7 +115,7 @@ export class ResendCoordinator {
         }
       }
     }
-    return waiting.size === 0
+    return progress
   }
 
   private async sendRequests(): Promise<void> {

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ApiError } from '@/core/api/http'
 import type { ChatClient } from '@/core/chat/chatClient'
+import { RecipientKeysChangedError } from '@/core/chat/pipeline'
 import { parseEnvelope, serializeEnvelope } from '@/core/crypto/envelope'
+import { NoBundleError } from '@/core/crypto/sessionManager'
 import type { StoredMessage } from '@/core/storage/stores'
 import { World } from '../fakes/fakeBackend'
 
@@ -429,4 +431,75 @@ test('overlapping sync and hub triggers coalesce; a gate rejection waits for ano
   expect(get).toHaveBeenCalledTimes(2)
   expect(world.backend.messages).toHaveLength(2)
   expect(await chat(bob, alice)).toHaveLength(1)
+})
+
+test('a full page with one blocked requester still drains later requests', async () => {
+  const api = world.backend.api(world.addUser('alice'))
+  const alice = await world.start('alice', { api })
+  await world.settle()
+  const blocked = { messageId: 'blocked', requesterId: 'offline' }
+  const ready = Array.from({ length: 500 }, (_, i) => ({
+    messageId: `ready-${i}`,
+    requesterId: 'online',
+  }))
+  const pending = new Map([blocked, ...ready].map((r) => [r.messageId, r]))
+  const get = vi.spyOn(api.resendRequests, 'list').mockImplementation(async () => ({
+    toFulfil: [...pending.values()].slice(0, 500),
+    unavailable: [],
+  }))
+  vi.spyOn(api.resendRequests, 'delete').mockImplementation(async (id) => {
+    pending.delete(id)
+  })
+  const send = vi.spyOn(alice.pipeline, 'resendOriginal').mockImplementation(async (id) => {
+    if (id === blocked.messageId) throw new NoBundleError()
+    return true
+  })
+
+  world.hubs.get(alice.user.id)!.emit('resendRequested')
+  await world.settle()
+  expect([...pending.values()]).toEqual([blocked])
+  expect(get).toHaveBeenCalledTimes(2)
+  expect(send).toHaveBeenCalledTimes(501)
+  expect(send).toHaveBeenLastCalledWith('ready-499', 'online', false)
+})
+
+test('a full unavailable page drains despite blocked answers, then stops without progress', async () => {
+  const api = world.backend.api(world.addUser('alice'))
+  const alice = await world.start('alice', { api })
+  await world.settle()
+  const toFulfil = Array.from({ length: 500 }, (_, i) => ({
+    messageId: `blocked-${i}`,
+    requesterId: 'offline',
+  }))
+  const unavailable = Array.from({ length: 501 }, (_, i) => `lost-${i}`)
+  const get = vi
+    .spyOn(api.resendRequests, 'list')
+    .mockResolvedValueOnce({ toFulfil, unavailable: unavailable.slice(0, 500) })
+    .mockResolvedValueOnce({ toFulfil, unavailable: unavailable.slice(500) })
+  vi.spyOn(api.resendRequests, 'delete').mockResolvedValue(undefined)
+  const lost = vi.spyOn(alice.pipeline, 'markLost').mockResolvedValue(undefined)
+  vi.spyOn(alice.stores.resendQueue, 'delete').mockResolvedValue(undefined)
+  vi.spyOn(alice.pipeline, 'resendOriginal').mockRejectedValue(new RecipientKeysChangedError())
+
+  world.hubs.get(alice.user.id)!.emit('resendRequested')
+  await world.settle()
+  expect(lost).toHaveBeenCalledTimes(501)
+  expect(get).toHaveBeenCalledTimes(2)
+})
+
+test('a failed GET waits for the next pump, including a live receive', async () => {
+  const api = world.backend.api(world.addUser('alice'))
+  const alice = await world.start('alice', { api })
+  await world.settle()
+  const get = vi
+    .spyOn(api.resendRequests, 'list')
+    .mockRejectedValueOnce(new ApiError(503, 'Offline'))
+  world.hubs.get(alice.user.id)!.emit('resendRequested')
+  await world.settle()
+  expect(get).toHaveBeenCalledOnce()
+
+  world.backend.post(world.addUser('bob'), alice.user.id, 'unreadable')
+  await world.settle()
+  expect(get).toHaveBeenCalledTimes(2)
+  expect(await alice.stores.resendQueue.count('requested')).toBe(1)
 })
