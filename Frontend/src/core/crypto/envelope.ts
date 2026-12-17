@@ -7,6 +7,8 @@ export type Envelope = {
   v: 1 | 2
   /** Recipient identity fingerprint; required when `v === 2`. */
   to?: string
+  /** Fulfilments only. A hint until checked against the encrypted `resendOf`. */
+  ro?: string
   t: 'prekey' | 'msg'
   x3dh?: X3dhHeader
   h: { dh: string; pn: number; n: number }
@@ -84,6 +86,16 @@ function optionalString(v: unknown): string | undefined {
   return v
 }
 
+/** Recognise even an old or damaged fulfilment: its own id must never be requested. */
+export function resendOf(text: string): string | undefined {
+  try {
+    const raw: unknown = JSON.parse(text)
+    if (isObject(raw) && raw.v === 2 && typeof raw.ro === 'string') return raw.ro
+  } catch {
+    // Non-envelope: handle as an unreadable original.
+  }
+}
+
 export function parseEnvelope(text: string): Envelope {
   let raw: unknown
   try {
@@ -95,7 +107,11 @@ export function parseEnvelope(text: string): Envelope {
     throw new InvalidEnvelopeError()
   }
   const v = raw.v
-  const head: { v: 1 | 2; to?: string } = v === 2 ? { v, to: fingerprint(raw.to) } : { v }
+  const head: Pick<Envelope, 'v' | 'to' | 'ro'> = { v }
+  if (v === 2) {
+    head.to = fingerprint(raw.to)
+    if (raw.ro !== undefined) head.ro = optionalString(raw.ro)
+  }
   if (raw.t !== 'prekey' && raw.t !== 'msg') throw new InvalidEnvelopeError()
   const h = { dh: key32(raw.h.dh), pn: uint32(raw.h.pn), n: uint32(raw.h.n) }
   b64uBytes(raw.c)

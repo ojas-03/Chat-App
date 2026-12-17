@@ -60,6 +60,12 @@ const statusText = computed(
         </p>
         <p class="text-xs text-gray-600">Not end-to-end encrypted</p>
       </template>
+      <p v-else-if="m.kind === 'pending'" class="text-sm text-gray-600 italic">
+        Waiting for this message…
+      </p>
+      <p v-else-if="m.kind === 'lost'" class="text-sm text-gray-600 italic">
+        This message is no longer available from the sender
+      </p>
       <p v-else-if="m.kind === 'undecryptable'" class="text-sm text-gray-500 italic">
         This message could not be decrypted
       </p>

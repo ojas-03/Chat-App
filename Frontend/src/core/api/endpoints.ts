@@ -5,6 +5,7 @@ import type {
   Paged,
   PrekeyBundleDto,
   PrekeyCountDto,
+  ResendRequestsResponse,
   UploadBundleRequest,
   UploadImageResponse,
   UserProfile,
@@ -19,6 +20,7 @@ function qs(params: Record<string, string | number | undefined>): string {
 }
 
 export function createApi(client: ApiClient) {
+  const resends = '/api/messages/resend-requests'
   return {
     users: {
       me: () => client.request<UserProfile>('GET', '/api/users/me'),
@@ -46,6 +48,12 @@ export function createApi(client: ApiClient) {
         form.append('image', image)
         return client.request<UploadImageResponse>('POST', '/api/messages/images', form)
       },
+    },
+    resendRequests: {
+      request: (messageIds: string[]) => client.request<void>('POST', resends, { messageIds }),
+      list: () => client.request<ResendRequestsResponse>('GET', resends),
+      unavailable: (id: string) => client.request<void>('POST', `${resends}/${id}/unavailable`),
+      delete: (id: string) => client.request<void>('DELETE', `${resends}/${id}`),
     },
     keys: {
       uploadBundle: (req: UploadBundleRequest) =>

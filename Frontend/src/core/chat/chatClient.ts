@@ -12,6 +12,7 @@ import { deleteUserDatabase, openUserDatabase, type UserDatabase } from '../stor
 import { Sealer } from '../storage/sealing'
 import { createStores, type Stores } from '../storage/stores'
 import { MessagePipeline, type ChatEvents, type ConnectionState } from './pipeline'
+import { ResendCoordinator } from './resend'
 import { syncAll } from './sync'
 
 export type { ChatEvents, ConnectionState } from './pipeline'
@@ -21,6 +22,7 @@ export type ChatApi = {
   users: Pick<Api['users'], 'get'>
   conversations: Pick<Api['conversations'], 'list'>
   messages: Pick<Api['messages'], 'list' | 'send' | 'uploadImage'>
+  resendRequests: Api['resendRequests']
   keys: KeysApi & Pick<Api['keys'], 'retireBundle'>
 }
 
@@ -63,6 +65,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   readonly user: UserProfile
   readonly pipeline: MessagePipeline
 
+  private readonly resends: ResendCoordinator
   private readonly hub: ChatHub
   private readonly retryDelays: readonly number[]
   private readonly subscriptions: (() => void)[] = []
@@ -105,11 +108,18 @@ export class ChatClient extends Emitter<ChatEvents> {
       hub: this.hub,
       sendRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
       uploadImage: (image) => opts.api.messages.uploadImage(image),
-      displayName: (id) => this.displayName(id),
+      checkStale: () => this.track(this.confirmStale()),
+      queue: (...args) => this.resends.queue(...args),
       me: opts.user.id,
       now: opts.serverNow ?? this.now,
       events: this,
     })
+    this.resends = new ResendCoordinator(
+      opts.api.resendRequests,
+      stores,
+      this.pipeline,
+      () => !this.stopped && !this.stale,
+    )
     this.subscribe()
   }
 
@@ -233,11 +243,21 @@ export class ChatClient extends Emitter<ChatEvents> {
   private subscribe(): void {
     const { hub, sessions } = this
     this.subscriptions.push(
-      hub.on('message', (m) => this.track(this.pipeline.receive(m))),
+      hub.on('message', (m) => {
+        this.track(
+          this.pipeline.receive(m).then((row) => {
+            // New placeholder or a fill in place: send requests now, not just on reconnect.
+            if (row?.direction === 'in' && (row.kind === 'pending' || row.serverId !== m.id)) {
+              return this.resends.pump()
+            }
+          }),
+        )
+      }),
       hub.on('userOnline', (id) => this.setPresence(id, true)),
       hub.on('userOffline', (id) => this.setPresence(id, false)),
       hub.on('identityKeyChanged', (id) => this.track(sessions.resetSession(id))),
       hub.on('bundlePublished', (id) => this.track(this.pipeline.retryWaiting(id))),
+      hub.on('resendRequested', () => this.track(this.resends.fulfil())),
       hub.on('reconnecting', () => this.setConnection('reconnecting')),
       hub.on('reconnected', () => {
         this.setConnection('connected')
@@ -298,6 +318,7 @@ export class ChatClient extends Emitter<ChatEvents> {
         pipeline: this.pipeline,
       })
       this.emit('conversationsChanged')
+      this.track(this.resends.fulfil())
       if (!this.synced) {
         this.synced = true
         await this.pipeline.failOrphans()

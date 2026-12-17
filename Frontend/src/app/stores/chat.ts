@@ -38,8 +38,9 @@ function previewOfKind(m: StoredMessage): string {
     case 'unavailable':
       return 'Content unavailable'
     case 'pending':
+      return 'Waiting for this message…'
     case 'lost':
-      return ''
+      return 'This message is no longer available from the sender'
   }
 }
 

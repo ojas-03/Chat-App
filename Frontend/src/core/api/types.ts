@@ -27,6 +27,16 @@ export interface MessageDto {
   createdAt: string
 }
 
+export interface ResendRequestDto {
+  messageId: string
+  requesterId: string
+}
+
+export interface ResendRequestsResponse {
+  toFulfil: ResendRequestDto[]
+  unavailable: string[]
+}
+
 /** `POST /api/messages/images`: where the uploaded image is, to send by URL. */
 export interface UploadImageResponse {
   url: string

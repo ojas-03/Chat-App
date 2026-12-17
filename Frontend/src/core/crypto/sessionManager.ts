@@ -169,6 +169,7 @@ export class SessionManager extends Emitter<Events> {
     const envelope: Envelope = record.pendingPrekey
       ? { v: 2, to, t: 'prekey', x3dh: record.pendingPrekey, h, c }
       : { v: 2, to, t: 'msg', h, c }
+    if (payload.resendOf !== undefined) envelope.ro = payload.resendOf
     const trust = existing ? { identityChanged: false } : await this.trust(partnerId, record)
     return {
       partnerId,

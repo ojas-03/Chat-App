@@ -2,7 +2,14 @@ import Dexie from 'dexie'
 import type { KeyPair } from '../crypto/primitives'
 import type { X3dhHeader } from '../crypto/envelope'
 import type { RatchetState } from '../crypto/ratchet'
-import type { IdentityRow, MessageRow, ResendQueueRow, SessionRow, UserDatabase } from './db'
+import type {
+  IdentityRow,
+  KnownIdRow,
+  MessageRow,
+  ResendQueueRow,
+  SessionRow,
+  UserDatabase,
+} from './db'
 import type { Sealer } from './sealing'
 
 export type OwnKeys = {
@@ -102,6 +109,7 @@ export type MessageStore = {
 
 export type ResendQueueStore = {
   put(row: ResendQueueRow): Promise<void>
+  markRequested(ids: string[]): Promise<void>
   delete(serverId: string): Promise<void>
   byState(state: ResendQueueRow['state'], limit: number): Promise<ResendQueueRow[]>
   count(state: ResendQueueRow['state']): Promise<number>
@@ -120,6 +128,9 @@ export type PreparedWrite =
   | { table: 'sessions'; put: SessionRow }
   | { table: 'identities'; put: IdentityRow }
   | { table: 'messages'; put: MessageRow }
+  | { table: 'knownIds'; put: KnownIdRow }
+  | { table: 'resendQueue'; put: ResendQueueRow }
+  | { table: 'resendQueue'; delete: string }
   | { table: 'sessions' | 'identities' | 'oneTimePrekeys'; delete: string | number }
 
 /** Seals rows for `Stores.commit`; nothing is written until then. */
@@ -340,10 +351,17 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     async put(row) {
       await db.resendQueue.put(row)
     },
+    async markRequested(ids) {
+      // A live fulfilment may have removed the entry while POST was in flight. Never recreate it.
+      await db.resendQueue.where('serverId').anyOf(ids).modify({ state: 'requested' })
+    },
     async delete(serverId) {
       await db.resendQueue.delete(serverId)
     },
-    byState: (state, limit) => db.resendQueue.where('state').equals(state).limit(limit).toArray(),
+    async byState(state, limit) {
+      const rows = await db.resendQueue.where('state').equals(state).sortBy('createdAt')
+      return rows.slice(0, limit)
+    },
     count: (state) => db.resendQueue.where('state').equals(state).count(),
   }
 

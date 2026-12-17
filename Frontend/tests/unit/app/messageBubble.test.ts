@@ -2,6 +2,7 @@
 import { mount } from '@vue/test-utils'
 import { expect, test } from 'vitest'
 import MessageBubble from '../../../src/app/components/MessageBubble.vue'
+import { previewOf } from '../../../src/app/stores/chat'
 import type { StoredMessage } from '../../../src/core/storage/stores'
 
 const waiting = {
@@ -27,4 +28,21 @@ test('a sent message is not a button', () => {
   })
   expect(w.find('button').exists()).toBe(false)
   expect(w.text()).not.toContain('Waiting for')
+})
+
+test.each([
+  ['pending', 'Waiting for this message…'],
+  ['lost', 'This message is no longer available from the sender'],
+] as const)('the %s bubble and conversation preview match', (kind, copy) => {
+  const message: StoredMessage = {
+    ...waiting,
+    kind,
+    body: undefined,
+    direction: 'in',
+    status: 'received',
+  }
+  const w = mount(MessageBubble, { props: { message } })
+  expect(w.text()).toContain(copy)
+  expect(w.find('button').exists()).toBe(false)
+  expect(previewOf(message)).toBe(copy)
 })

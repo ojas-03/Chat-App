@@ -166,7 +166,22 @@ test('a re-sent duplicate envelope is ignored without a row', async () => {
   await world.settle()
 
   expect(await bob.stores.messages.getByServerId(copy.id)).toBeUndefined()
+  expect(await bob.stores.messages.isKnown(copy.id)).toBe(true)
+  expect(await bob.stores.resendQueue.count('requested')).toBe(0)
   expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['once'])
+})
+
+test('incoming v1 history still decrypts without a recipient fingerprint', async () => {
+  const [alice, bob] = await pair()
+  const text = await alice.sessions.encrypt(bob.user.id, { type: 'text', body: 'legacy' })
+  const v1 = { ...parseEnvelope(text), v: 1 as const, to: undefined }
+  const dto = world.backend.post(alice.user.id, bob.user.id, serializeEnvelope(v1))
+  await world.settle()
+  expect(await bob.stores.messages.getByServerId(dto.id)).toMatchObject({
+    kind: 'text',
+    body: 'legacy',
+  })
+  expect(await bob.stores.resendQueue.count('requested')).toBe(0)
 })
 
 describe('stale device', () => {
@@ -194,7 +209,7 @@ describe('stale device', () => {
   const serverIdentity = (userId: string) =>
     world.backend.keys.bundles.get(userId)?.identityPublicKey
 
-  test('forged prekey messages with a wrong rik are dropped without staleDevice while the server has our identity', async () => {
+  test('a wrong rik does not mark this device stale while the server has our identity', async () => {
     const [alice, bob] = await pair()
     const sent = await alice.pipeline.sendText(bob.user.id, 'first')
     await world.settle()
@@ -204,14 +219,17 @@ describe('stale device', () => {
     const env = parseEnvelope(sent.envelope!)
     env.x3dh!.rik = b64u.encode(randomBytes(32))
     const forged = serializeEnvelope(env)
+    await world.stop(alice)
     const dtos = [1, 2, 3].map(() => world.backend.post(alice.user.id, bob.user.id, forged))
     await world.settle()
 
     expect(stale).toBe(0)
     // The burst is checked against the server once.
     expect(ownChecks(bob.user.id)).toBe(1)
-    for (const dto of dtos) expect(await bob.stores.messages.getByServerId(dto.id)).toBeUndefined()
-    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+    for (const dto of dtos) {
+      expect(await bob.stores.messages.getByServerId(dto.id)).toMatchObject({ kind: 'pending' })
+    }
+    expect(await bob.stores.resendQueue.count('requested')).toBe(3)
   })
 
   test('a sign-in elsewhere and a prekey message for the new identity report staleDevice once', async () => {
@@ -228,7 +246,11 @@ describe('stale device', () => {
 
     expect(parseEnvelope(sent.envelope!).x3dh?.rik).toBe(current)
     expect(stale).toBe(1)
-    expect((await chat(bob, alice.user.id)).map((m) => m.body)).toEqual(['first'])
+    expect((await chat(bob, alice.user.id)).map((m) => m.kind)).toEqual([
+      'text',
+      'pending',
+      'pending',
+    ])
   })
 
   test('a replaced device low on prekeys reports staleDevice instead of re-uploading', async () => {
@@ -308,9 +330,8 @@ describe('stale device', () => {
   })
 })
 
-test('undecryptable message is stored as a visible placeholder', async () => {
+test('a decrypt failure becomes pending, is requested and restarts the session', async () => {
   const [alice, bob] = await pair()
-  const garbage = world.backend.post(alice.user.id, bob.user.id, 'not an envelope')
   const sent = await alice.pipeline.sendText(bob.user.id, 'real one')
   await world.settle()
   // A fresh ratchet position: a tampered copy of an already-read one is just a duplicate.
@@ -319,18 +340,23 @@ test('undecryptable message is stored as a visible placeholder', async () => {
   const c = b64u.decode(env.c)
   c[0]! ^= 1
   env.c = b64u.encode(c)
+  await world.stop(alice)
+  const restart = vi.spyOn(bob.sessions, 'restartSession')
   const tampered = world.backend.post(alice.user.id, bob.user.id, serializeEnvelope(env))
+  const garbage = world.backend.post(alice.user.id, bob.user.id, 'not an envelope')
   const image = world.backend.post(alice.user.id, bob.user.id, 'bad caption', 'https://img.test/1')
   await world.settle()
 
   const atBob = await chat(bob, alice.user.id)
   expect(atBob.map((m) => [m.serverId, m.kind, m.body])).toEqual([
-    [garbage.id, 'undecryptable', undefined],
     [sent.serverId, 'text', 'real one'],
-    [tampered.id, 'undecryptable', undefined],
-    [image.id, 'image', undefined],
+    [tampered.id, 'pending', undefined],
+    [garbage.id, 'pending', undefined],
+    [image.id, 'pending', undefined],
   ])
-  expect(atBob[3]!.imageUrl).toBe('https://img.test/1')
+  expect(restart).toHaveBeenCalledTimes(3)
+  expect(await bob.stores.sessions.get(alice.user.id)).toBeUndefined()
+  expect(await bob.stores.resendQueue.count('requested')).toBe(3)
 
   // The same server id is not stored twice.
   expect(await bob.pipeline.receive(garbage)).toBeNull()
@@ -367,9 +393,7 @@ test('IdentityKeyChanged adds a system line and the next send uses the new bundl
   expect(parseEnvelope(after.envelope!).x3dh!.rik).toBe(
     world.backend.keys.bundles.get(bobId)!.identityPublicKey,
   )
-  expect((await chat(newBob, alice.user.id)).map((m) => [m.kind, m.body])).toEqual([
-    ['text', 'after'],
-  ])
+  expect((await chat(newBob, alice.user.id)).at(-1)).toMatchObject({ kind: 'text', body: 'after' })
 })
 
 test('image with caption: url kept, caption decrypted', async () => {
@@ -595,7 +619,7 @@ describe('a received message and its ratchet state are stored together', () => {
   })
 })
 
-test('a message from a partner with no session here asks once to restore encryption', async () => {
+test('a missing session requests the message instead of asking the user to repair it', async () => {
   const [alice, bob] = await pair()
   const aliceId = alice.user.id
   const bobId = bob.user.id
@@ -604,32 +628,16 @@ test('a message from a partner with no session here asks once to restore encrypt
   await bob.pipeline.sendText(aliceId, 'hi')
   await world.settle()
 
-  // Bob wipes his browser; alice writes before he registers new keys (the server still holds
-  // his old key, so the delivery gate accepts), then he comes back as a new device.
+  const text = await alice.sessions.encrypt(bobId, { type: 'text', body: 'lost session' })
+  expect(parseEnvelope(text).t).toBe('msg')
   await world.stop(alice)
-  await loseDevice(bob)
-  world.clock += 1000
-  const aliceBack = await world.start('alice')
-  for (const body of ['one', 'two', 'three']) await aliceBack.pipeline.sendText(bobId, body)
+  await bob.sessions.restartSession(aliceId)
+  const restart = vi.spyOn(bob.sessions, 'restartSession')
+  world.backend.post(aliceId, bobId, text)
   await world.settle()
-  const newBob = await world.start('bob')
-  await world.settle()
-
-  const notice = 'Send a message to Alice to restore encryption'
-  let atBob = await chat(newBob, aliceId)
-  expect(atBob.filter((m) => m.kind === 'undecryptable')).toHaveLength(3)
-  expect(atBob.filter((m) => m.kind === 'system').map((m) => m.body)).toEqual([notice])
-
-  // Bob writes: a new session, and alice's replies decrypt again.
-  world.clock += 1000
-  await newBob.pipeline.sendText(aliceId, 'new browser here')
-  await world.settle()
-  world.clock += 1000
-  await aliceBack.pipeline.sendText(bobId, 'welcome back')
-  await world.settle()
-  atBob = await chat(newBob, aliceId)
-  expect(atBob.at(-1)).toMatchObject({ kind: 'text', body: 'welcome back' })
-  expect(atBob.filter((m) => m.body === notice)).toHaveLength(1)
+  expect((await chat(bob, aliceId)).map((m) => m.kind)).toEqual(['text', 'text', 'pending'])
+  expect(restart).toHaveBeenCalledExactlyOnceWith(aliceId)
+  expect(await bob.stores.resendQueue.count('requested')).toBe(1)
 })
 
 describe('waiting sends', () => {

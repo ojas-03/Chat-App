@@ -15,6 +15,7 @@ export type ChatHubEvents = {
   identityKeyChanged: [string]
   /** A partner uploaded a new bundle (new device or identity): waiting sends can go now. */
   bundlePublished: [userId: string]
+  resendRequested: []
   reconnecting: []
   reconnected: []
   closed: []
@@ -52,6 +53,7 @@ export function createChatHub(baseUrl: string, tokenProvider: () => Promise<stri
   connection.on('UserOffline', (id: string) => events.emit('userOffline', id))
   connection.on('IdentityKeyChanged', (id: string) => events.emit('identityKeyChanged', id))
   connection.on('BundlePublished', (id: string) => events.emit('bundlePublished', id))
+  connection.on('ResendRequested', () => events.emit('resendRequested'))
   connection.onreconnecting(() => events.emit('reconnecting'))
   connection.onreconnected(() => events.emit('reconnected'))
   connection.onclose(() => events.emit('closed'))

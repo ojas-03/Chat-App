@@ -16,9 +16,19 @@ const CONVERSATIONS_DEFAULT_LIMIT = 20
 const MESSAGE_TEXT_MAX_LENGTH = 10_000
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 const MAX_PRESENCE_QUERY = 200
+const RESEND_LIFETIME = 30 * 24 * 60 * 60 * 1000
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 
 type Row = MessageDto & { at: number }
+type Resend = {
+  messageId: string
+  requesterId: string
+  senderId: string
+  at: number
+  unavailable: boolean
+}
+
+const isOpen = (r: Resend, now: number) => !r.unavailable && now - r.at < RESEND_LIFETIME
 
 const clampLimit = (limit: number | undefined, fallback: number) =>
   Math.min(Math.max(limit ?? fallback, 1), MAX_PAGE_SIZE)
@@ -54,7 +64,10 @@ export class FakeBackend {
   readonly imageUploads: { userId: string; url: string }[] = []
   /** Upcoming image uploads that fail with a 503. */
   failImageUploads = 0
+  /** Chat work can push more work to a client that was already idle. */
+  deliveries = 0
 
+  private readonly requests = new Map<string, Resend>()
   private readonly connected = new Set<FakeHub>()
   private readonly pending = new Set<Promise<void>>()
   private seq = 0
@@ -88,6 +101,36 @@ export class FakeBackend {
         send: async (receiverId, msg) => this.sendRest(userId, receiverId, msg),
         uploadImage: async (image) => this.uploadImage(userId, image),
       },
+      resendRequests: {
+        request: async (ids) => this.requestResends(userId, ids),
+        list: async () => {
+          const all = [...this.requests.values()].sort(
+            (a, b) => a.at - b.at || a.messageId.localeCompare(b.messageId),
+          )
+          return {
+            toFulfil: all
+              .filter((r) => r.senderId === userId && isOpen(r, this.now()))
+              .slice(0, 500)
+              .map(({ messageId, requesterId }) => ({ messageId, requesterId })),
+            unavailable: all
+              .filter((r) => r.requesterId === userId && !isOpen(r, this.now()))
+              .slice(0, 500)
+              .map((r) => r.messageId),
+          }
+        },
+        unavailable: async (id) => {
+          const r = this.requests.get(id)
+          if (!r || r.senderId !== userId) throw new ApiError(404, 'Not Found')
+          r.unavailable = true
+        },
+        delete: async (id) => {
+          const r = this.requests.get(id)
+          if (!r || (r.senderId !== userId && r.requesterId !== userId)) {
+            throw new ApiError(404, 'Not Found')
+          }
+          this.requests.delete(id)
+        },
+      },
       keys: {
         ...keys,
         uploadBundle: async (req) => {
@@ -99,6 +142,31 @@ export class FakeBackend {
           for (const h of partners) h.emit('bundlePublished', userId)
         },
       },
+    }
+  }
+
+  private requestResends(requesterId: string, ids: string[]): void {
+    if (ids.length < 1 || ids.length > 100) throw new ApiError(400, 'Bad Request')
+    const added: Resend[] = []
+    const at = this.now()
+    for (const messageId of new Set(ids)) {
+      const m = this.messages.find((m) => m.id === messageId)
+      if (!m || m.receiverId !== requesterId) throw new ApiError(400, 'Bad Request')
+      if (this.requests.has(messageId)) continue
+      added.push({ messageId, requesterId, senderId: m.senderId, at, unavailable: false })
+    }
+    const open = [...this.requests.values()].filter(
+      (r) => r.requesterId === requesterId && isOpen(r, at),
+    )
+    if (open.length + added.length > 500) {
+      const e = new ApiError(409, 'Conflict')
+      e.type = 'too-many-resend-requests'
+      throw e
+    }
+    for (const r of added) this.requests.set(r.messageId, r)
+    for (const hub of this.hubsOf(new Set(added.map((r) => r.senderId)))) {
+      this.deliveries++
+      hub.emit('resendRequested')
     }
   }
 
@@ -194,6 +262,7 @@ export class FakeBackend {
   /** `'now'`: before the caller continues (backend order); `'later'`: on a later macrotask. */
   deliver(dto: MessageDto, when: 'now' | 'later'): void {
     const push = () => {
+      this.deliveries++
       for (const h of this.hubsOf(new Set([dto.senderId, dto.receiverId]))) {
         h.emit('message', { ...dto })
       }
@@ -484,10 +553,12 @@ export class World {
 
   /** Waits until every queued delivery and every client's background work has finished. */
   async settle(): Promise<void> {
+    let seen: number
     do {
+      seen = this.backend.deliveries
       await this.backend.settled()
       for (const c of this.clients) await c.idle()
-    } while (await this.busy())
+    } while ((await this.busy()) || this.backend.deliveries !== seen)
   }
 
   async stop(client: ChatClient): Promise<void> {

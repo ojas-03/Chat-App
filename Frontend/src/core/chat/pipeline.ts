@@ -1,17 +1,13 @@
 import { ApiError } from '../api/http'
 import type { MessageDto } from '../api/types'
-import { assertWithinLimit, type Payload } from '../crypto/envelope'
+import { assertWithinLimit, resendOf, type Payload } from '../crypto/envelope'
 import { DuplicateMessageError } from '../crypto/ratchet'
-import {
-  NoBundleError,
-  NoSessionError,
-  StaleDeviceError,
-  type SessionManager,
-} from '../crypto/sessionManager'
+import { NoBundleError, type SessionManager } from '../crypto/sessionManager'
 import type { Emitter } from '../events'
 import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
 import type { PreparedWrite, StoredMessage, Stores } from '../storage/stores'
+import type { ResendCoordinator } from './resend'
 
 /** `connecting` until the first connect attempt succeeds or fails. */
 export type ConnectionState = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
@@ -30,9 +26,6 @@ export type ChatEvents = {
 // Backend ValidationLimits.MaxImageBytes and CloudinaryImageStorage's allowed content types.
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024
 export const IMAGE_TYPES: readonly string[] = ['image/jpeg', 'image/png', 'image/gif', 'image/webp']
-
-const RESTORE_NOTICE = /^Send a message to .* to restore encryption$/
-const HISTORY_PAGE = 50
 
 export class InvalidImageError extends Error {
   constructor(message: string) {
@@ -76,14 +69,17 @@ export class RecipientKeysChangedError extends Error {
 
 export type PipelineDeps = {
   stores: Pick<Stores, 'messages' | 'prepare' | 'commit'>
-  sessions: Pick<SessionManager, 'encrypt' | 'decrypt' | 'restartSession'>
+  sessions: Pick<
+    SessionManager,
+    'encrypt' | 'decrypt' | 'restartSession' | 'recipientOf' | 'ownFingerprint'
+  >
   hub: Pick<ChatHub, 'sendMessage'>
   /** `POST /api/messages/{receiverId}` (multipart). */
   sendRest(receiverId: string, msg: { text?: string; imageUrl?: string }): Promise<MessageDto>
   /** `POST /api/messages/images`. */
   uploadImage(image: Blob): Promise<{ url: string }>
-  /** A partner's name for system lines. Never rejects. */
-  displayName(userId: string): Promise<string>
+  checkStale(): void
+  queue: ResendCoordinator['queue']
   me: string
   /** Estimated server time (ms), for local timestamps that sort among the server's. */
   now: () => number
@@ -281,16 +277,25 @@ export class MessagePipeline {
     return this.run(async () => {
       const outgoing = dto.senderId === this.deps.me
       const partnerId = outgoing ? dto.receiverId : dto.senderId
-      let noSession = false
-      const stored = await this.locked(partnerId, async () => {
+      if (!outgoing && dto.receiverId !== this.deps.me) return null
+      return this.locked(partnerId, async () => {
         if (await this.deps.stores.messages.isKnown(dto.id)) return null
         if (outgoing) return this.receiveOwn(partnerId, dto)
-        const r = await this.receiveIncoming(partnerId, dto)
-        noSession = r.noSession
-        return r.stored
+        return this.receiveIncoming(partnerId, dto)
       })
-      if (noSession) await this.noticeNoSession(partnerId, dto.createdAt)
-      return stored
+    })
+  }
+
+  /** A late answer may race the unavailable list. Recheck under the same lock as receive. */
+  markLost(serverId: string): Promise<void> {
+    return this.run(async () => {
+      const { messages } = this.deps.stores
+      const row = await messages.getByServerId(serverId)
+      if (row?.kind !== 'pending') return
+      await this.locked(row.conversationId, async () => {
+        const current = await messages.get(row.localId)
+        if (current?.kind === 'pending') await this.patch(current, { kind: 'lost' })
+      })
     })
   }
 
@@ -421,8 +426,13 @@ export class MessagePipeline {
   }
 
   /** Own message from another device, the echo, or sync: match it to a pending local one. */
-  private async receiveOwn(partnerId: string, dto: MessageDto): Promise<StoredMessage> {
+  private async receiveOwn(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
     if (dto.text !== null) {
+      // Includes echoes before the send result and our own history on a new device.
+      if (resendOf(dto.text) !== undefined) {
+        await this.deps.stores.messages.markKnown(dto.id)
+        return null
+      }
       const pending = await this.deps.stores.messages.findPendingByEnvelope(partnerId, dto.text)
       if (pending) {
         // A resent waiting message keeps its original time, as when its result arrives.
@@ -446,74 +456,128 @@ export class MessagePipeline {
   }
 
   /** Call inside the conversation lock. */
-  private async receiveIncoming(
-    partnerId: string,
-    dto: MessageDto,
-  ): Promise<{ stored: StoredMessage | null; noSession: boolean }> {
+  private async receiveIncoming(partnerId: string, dto: MessageDto): Promise<StoredMessage | null> {
+    const { sessions, stores, events } = this.deps
     const isImage = dto.imageUrl !== null
     const row: StoredMessage = {
       localId: crypto.randomUUID(),
       serverId: dto.id,
       conversationId: partnerId,
       direction: 'in',
-      kind: isImage ? 'image' : 'undecryptable',
+      kind: isImage ? 'image' : 'text',
       imageUrl: dto.imageUrl ?? undefined,
       envelope: dto.text ?? undefined,
       status: 'received',
       createdAt: dto.createdAt,
     }
-    if (dto.text === null) return { stored: await this.add(row), noSession: false }
+    if (dto.text === null) return this.add(row)
 
+    const ro = resendOf(dto.text)
+    // v1 has no `to`: still try it. A different v2 identity must not disturb a live session.
+    const to = sessions.recipientOf(dto.text)
+    if (to !== undefined && to !== (await sessions.ownFingerprint())) {
+      this.deps.checkStale()
+      return this.unreadable(row, ro)
+    }
+
+    let filled: StoredMessage | null = null
     let committing = false
     try {
-      await this.deps.sessions.decrypt(partnerId, dto.text, async (writes, d) => {
+      const result = await sessions.decrypt(partnerId, dto.text, async (writes, d) => {
         committing = true
-        if (d.payload) {
-          row.body = d.payload.body
-          if (!isImage) row.kind = 'text'
-          row.createdAt = orderTime(d.payload.sentAt, dto.createdAt)
+        if (ro !== undefined || d.payload?.resendOf !== undefined) {
+          filled = await this.fill(dto, ro, d.payload, writes)
+          return
         }
+        if (!d.payload) {
+          await this.unreadable(row, undefined, writes)
+          return
+        }
+        row.body = d.payload.body
+        row.createdAt = orderTime(d.payload.sentAt, dto.createdAt)
         row.ratchetKey = d.ratchetKey
         await this.commitWith(writes, row)
       })
+      if (ro !== undefined || result.payload?.resendOf !== undefined) {
+        if (filled) events.emit('messageUpdated', filled)
+        return filled
+      }
+      if (!result.payload) {
+        await sessions.restartSession(partnerId)
+        return row
+      }
     } catch (e) {
       // Nothing was written, the ratchet included: the message must stay fetchable.
       if (committing) throw e
-      // A re-sent copy, or a message for this account's newer device: nothing to show.
-      if (e instanceof DuplicateMessageError || e instanceof StaleDeviceError) {
-        return { stored: null, noSession: false }
+      if (e instanceof DuplicateMessageError) {
+        await stores.messages.markKnown(dto.id)
+        return null
       }
-      return { stored: await this.add(row), noSession: e instanceof NoSessionError }
+      await sessions.restartSession(partnerId)
+      return this.unreadable(row, ro)
     }
+    events.emit('messageAdded', row)
+    return row
+  }
+
+  /** A failed fulfilment is not a new message. Only its original can ever be requested. */
+  private async unreadable(
+    row: StoredMessage,
+    ro: string | undefined,
+    writes: PreparedWrite[] = [],
+  ): Promise<StoredMessage | null> {
+    const { stores, queue } = this.deps
+    const serverId = row.serverId!
+    if (ro !== undefined) {
+      const original = await stores.messages.getByServerId(ro)
+      const known: PreparedWrite = { table: 'knownIds', put: { serverId } }
+      if (
+        original?.kind === 'pending' &&
+        original.direction === 'in' &&
+        original.conversationId === row.conversationId
+      ) {
+        await queue(ro, row.conversationId, original.createdAt, [known])
+        return original
+      }
+      await stores.commit([known])
+      return null
+    }
+    row.kind = 'pending'
+    await queue(serverId, row.conversationId, row.createdAt, [
+      ...writes,
+      await stores.prepare.message(row),
+    ])
     this.deps.events.emit('messageAdded', row)
-    return { stored: row, noSession: false }
+    return row
   }
 
-  /**
-   * A partner wrote in a session this device no longer has (for example it missed their
-   * IdentityKeyChanged while offline). One line says how to recover, until a session exists again.
-   */
-  private async noticeNoSession(partnerId: string, at: string): Promise<void> {
-    const name = await this.deps.displayName(partnerId)
-    await this.locked(partnerId, async () => {
-      if (await this.restoreNoticeShown(partnerId)) return
-      await this.addSystem(partnerId, `Send a message to ${name} to restore encryption`, at)
-    })
-  }
-
-  /** True if a restore notice is newer than every message that proves a working session. */
-  private async restoreNoticeShown(partnerId: string): Promise<boolean> {
-    let before: string | undefined
-    for (;;) {
-      const page = await this.deps.stores.messages.page(partnerId, before, HISTORY_PAGE)
-      for (const m of page) {
-        if (m.kind === 'system' && RESTORE_NOTICE.test(m.body ?? '')) return true
-        // Text in either direction was encrypted or decrypted in a session.
-        if (m.kind === 'text' || (m.kind === 'image' && m.body !== undefined)) return false
-      }
-      if (page.length < HISTORY_PAGE) return false
-      before = page.at(-1)!.createdAt
+  /** Consume the ratchet position and the copy's id even when the answer is unusable. */
+  private async fill(
+    dto: MessageDto,
+    ro: string | undefined,
+    payload: Payload | null,
+    writes: PreparedWrite[],
+  ): Promise<StoredMessage | null> {
+    const { stores } = this.deps
+    writes.push({ table: 'knownIds', put: { serverId: dto.id } })
+    const original = ro && payload?.resendOf === ro && (await stores.messages.getByServerId(ro))
+    if (
+      !original ||
+      original.direction !== 'in' ||
+      original.conversationId !== dto.senderId ||
+      (original.kind !== 'pending' && original.kind !== 'lost')
+    ) {
+      await stores.commit(writes)
+      return null
     }
+    const filled: StoredMessage = {
+      ...original,
+      kind: payload.imageUrl === undefined ? 'text' : 'image',
+      body: payload.body,
+      imageUrl: payload.imageUrl,
+    }
+    await this.commitWith([...writes, { table: 'resendQueue', delete: ro }], filled)
+    return filled
   }
 
   /** Seals `row` and commits it with the session writes, in one transaction. */

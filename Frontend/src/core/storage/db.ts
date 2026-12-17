@@ -28,6 +28,8 @@ export type ResendQueueRow = {
   serverId: string
   partnerId: string
   state: 'queued' | 'requested'
+  /** Original message time in ms. Server ids need not be chronological. */
+  createdAt?: number
 }
 export type BackupStateRow = { id: 'backup'; sealed: Sealed }
 /** Server ids consumed without a row of their own, e.g. a resend that filled a placeholder. */
