@@ -130,10 +130,13 @@ export type BackupState = {
   cardDismissed: boolean
 }
 
+export type RestoredMessage = { message: StoredMessage; updated: boolean }
+
 export type BackupStateStore = {
   get(): Promise<BackupState | undefined>
   /** Install a key and optionally rebuild the queue, or remove both when turning off. */
   replace(state: BackupState | undefined, queueHistory?: boolean): Promise<void>
+  restore(recoveryKey: string, records: BackupRecord[]): Promise<RestoredMessage[]>
   dismissCard(): Promise<void>
 }
 
@@ -300,6 +303,74 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
     return out
   }
 
+  async function mergeHistory(recoveryKey: string, records: BackupRecord[]) {
+    const previous = await backupState.get()
+    const state = { recoveryKey, nextSeq: previous?.nextSeq ?? 1, cardDismissed: true }
+    const local = await db.messages.toArray()
+    const byId = new Map(local.map((row) => [row.localId, row]))
+    const byServer = new Map(local.filter((row) => row.serverId).map((row) => [row.serverId, row]))
+    const covered = new Set<string>()
+    const seen = new Set<string>()
+    const changes: RestoredMessage[] = []
+    // Distinct local ids (e.g. a resend and the original) may name the same server message.
+    for (const r of records.sort((a, b) => b.seq - a.seq)) {
+      state.nextSeq = Math.max(state.nextSeq, r.seq + 1)
+      if (r.serverId) {
+        if (seen.has(r.serverId)) continue
+        seen.add(r.serverId)
+      }
+      const row = (r.serverId && byServer.get(r.serverId)) || byId.get(r.localId)
+      const localId = row?.localId ?? r.localId
+      if (covered.has(localId)) continue
+      if (row && (row.kind === 'text' || row.kind === 'image')) {
+        // Keep a readable copy (including a waiting retry's in-flight envelope). Allow
+        // waiting -> sent, but never undo a delivery that has not reached the backup yet.
+        if (row.serverId === r.serverId && row.status === r.status) {
+          covered.add(localId)
+          continue
+        }
+        if (row.serverId || r.status === 'waiting') continue
+      }
+      covered.add(localId)
+      changes.push({
+        updated: !!row,
+        message: {
+          localId,
+          serverId: r.serverId,
+          conversationId: r.partnerId,
+          direction: r.direction,
+          kind: r.kind,
+          body: r.body,
+          imageUrl: r.imageUrl,
+          status: r.status,
+          createdAt: r.createdAt,
+        },
+      })
+    }
+
+    // On first adoption, also record messages received before or during the download.
+    // On a repeat, those writes already have their own outbox entries and sequence numbers.
+    const adopting = previous?.recoveryKey !== recoveryKey
+    const uncovered = adopting ? local.filter((row) => !covered.has(row.localId)) : []
+    const pending = await prepareRecords(state, uncovered)
+    const rows: MessageRow[] = []
+    for (let i = 0; i < changes.length; i += 100) {
+      const batch = changes.slice(i, i + 100).map(({ message }) => toRow(message))
+      rows.push(...(await Promise.all(batch)))
+    }
+    const sealed = await sealer.seal(state)
+    await db.transaction('rw', db.messages, db.resendQueue, db.outbox, db.backupState, async () => {
+      // Write directly, not via apply(): restored rows are already backed up.
+      await db.messages.bulkPut(rows)
+      await db.resendQueue.bulkDelete([...seen])
+      if (adopting) await db.outbox.clear()
+      if (pending.length) await db.outbox.bulkAdd(pending)
+      await db.backupState.put({ id: 'backup', sealed })
+    })
+    setBackupRecording(true)
+    return changes
+  }
+
   const backupState: BackupStateStore = {
     async get() {
       const row = await db.backupState.get('backup')
@@ -319,6 +390,16 @@ export function createStores(db: UserDatabase, sealer: Sealer): Stores {
         })
         setBackupRecording(!!state?.recoveryKey)
       })
+    },
+    restore(recoveryKey, records) {
+      // Match MessagePipeline's lock order: no receive can check isKnown before the merge
+      // and commit a duplicate afterwards, nor can an in-flight markLost undo a repair.
+      const partners = [...new Set(records.map((r) => r.partnerId))].sort()
+      const lock = (i: number): Promise<RestoredMessage[]> =>
+        i < partners.length
+          ? withLock('conv:' + partners[i], () => lock(i + 1))
+          : exclusive(() => mergeHistory(recoveryKey, records))
+      return lock(0)
     },
     dismissCard() {
       return exclusive(async () => {

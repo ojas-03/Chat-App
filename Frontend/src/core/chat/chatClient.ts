@@ -34,6 +34,8 @@ export type ChatClientOptions = {
   api: ChatApi
   auth: Pick<AuthSession, 'logout'>
   hubFactory: () => ChatHub
+  /** On a fresh browser, wait for restore or skip before fetching or answering history. */
+  historyGate?: Promise<void>
   now?: () => number
   /** Estimated server time (ms), e.g. `AuthSession.serverNow`; defaults to `now`. */
   serverNow?: () => number
@@ -80,6 +82,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   private stopped = false
   private stopping: Promise<void> | null = null
   private cancelWait: (() => void) | null = null
+  private historyGate?: Promise<void>
   private syncing: Promise<void> | null = null
   private syncAgain = false
   private synced = false
@@ -93,10 +96,24 @@ export class ChatClient extends Emitter<ChatEvents> {
     private readonly db: UserDatabase,
     readonly stores: Stores,
     private readonly keyManager: KeyManager,
+    readonly freshDatabase: boolean,
   ) {
     super()
     this.user = opts.user
-    this.backup = new BackupService(opts.user.id, stores, opts.api.backup)
+    this.historyGate = opts.historyGate
+    void this.historyGate?.then(() => (this.historyGate = undefined))
+    this.backup = new BackupService(opts.user.id, stores, opts.api.backup, (changes) => {
+      const waiting = new Set<string>()
+      for (const { message, updated } of changes) {
+        this.emit(updated ? 'messageUpdated' : 'messageAdded', message)
+        if (message.status === 'waiting') waiting.add(message.conversationId)
+      }
+      this.emit('conversationsChanged')
+      // Initial restore is followed by sync. A Settings merge needs its own retry trigger.
+      if (!this.historyGate && !this.stale) {
+        for (const id of waiting) this.track(this.pipeline.retryWaiting(id))
+      }
+    })
     this.retryDelays = opts.retryDelaysMs ?? RETRY_DELAYS_MS
     this.now = opts.now ?? Date.now
     this.hub = opts.hubFactory()
@@ -153,7 +170,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       // Offline, local history still opens: top-up runs again on every connect.
       await keyManager.topUpPrekeys().catch(ignoreUnlessStale)
       await keyManager.rotateSignedPrekeyIfDue().catch(ignoreUnlessStale)
-      const client = new ChatClient(opts, db, stores, keyManager)
+      const client = new ChatClient(opts, db, stores, keyManager, created)
       await client.backup.start()
       client.track(client.connect())
       return client
@@ -168,6 +185,8 @@ export class ChatClient extends Emitter<ChatEvents> {
    * call while one runs makes it run once more and shares its promise. Never rejects.
    */
   sync(): Promise<void> {
+    if (this.historyGate) return this.historyGate.then(() => this.sync())
+    if (this.stopped || this.stale) return Promise.resolve()
     if (this.syncing) {
       this.syncAgain = true
       return this.syncing
@@ -274,6 +293,7 @@ export class ChatClient extends Emitter<ChatEvents> {
           this.pipeline.receive(m).then((row) => {
             // A placeholder needs a request; an answer (even after restore) can free a slot.
             if (
+              !this.historyGate &&
               m.receiverId === this.user.id &&
               (row?.kind === 'pending' || row?.serverId !== m.id)
             ) {
@@ -286,7 +306,14 @@ export class ChatClient extends Emitter<ChatEvents> {
       hub.on('userOffline', (id) => this.setPresence(id, false)),
       hub.on('identityKeyChanged', (id) => this.track(sessions.resetSession(id))),
       hub.on('bundlePublished', (id) => this.track(this.pipeline.retryWaiting(id))),
-      hub.on('resendRequested', () => this.track(this.resends.fulfil())),
+      hub.on('resendRequested', () => {
+        // Missing originals are not evidence of loss until the user has decided.
+        const answer = () => {
+          if (!this.stopped) this.track(this.resends.fulfil())
+        }
+        if (this.historyGate) void this.historyGate.then(answer)
+        else answer()
+      }),
       hub.on('reconnecting', () => this.setConnection('reconnecting')),
       hub.on('reconnected', () => {
         this.setConnection('connected')
@@ -319,7 +346,8 @@ export class ChatClient extends Emitter<ChatEvents> {
       }
       if (this.stopped) return
       this.setConnection('connected')
-      await this.sync()
+      // sync tracks its own work. A pending user decision must not hold up idle or stop.
+      void this.sync()
       return
     }
   }

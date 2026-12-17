@@ -16,7 +16,7 @@ export type SessionStatus =
 export type SessionDeps = {
   auth: Pick<AuthSession, 'login' | 'register' | 'restore' | 'logout' | 'onExpired' | 'suspend'>
   acquireTab: (onLost: () => void, steal?: boolean) => Promise<'acquired' | 'busy'>
-  startClient: (user: UserProfile) => Promise<ChatClient>
+  startClient: (user: UserProfile, historyGate: Promise<void>) => Promise<ChatClient>
   /** Deletes a user's local database when there is no client to do it. */
   wipeLocal: (userId: string) => Promise<void>
   /** REST calls the UI makes directly (user search, conversation list, profile). */
@@ -32,9 +32,10 @@ function defaultDeps(): SessionDeps {
     api,
     acquireTab: acquireActiveTab,
     wipeLocal: deleteUserDatabase,
-    startClient: (user) =>
+    startClient: (user, historyGate) =>
       ChatClient.start({
         user,
+        historyGate,
         api,
         auth,
         hubFactory: () => createChatHub(baseUrl, () => auth.getAccessToken()),
@@ -48,6 +49,8 @@ export function createSessionStore(deps: SessionDeps) {
     const status = ref<SessionStatus>('loading')
     const user = ref<UserProfile | null>(null)
     const client = shallowRef<ChatClient | null>(null)
+    const restorePrompt = ref(false)
+    let releaseHistory: (() => void) | undefined
     /** Set when startup failed (for example offline key upload); shown with a Retry button. */
     const startError = ref<string | null>(null)
 
@@ -64,8 +67,28 @@ export function createSessionStore(deps: SessionDeps) {
     let staleFlush: Promise<boolean> | null = null
     let signingOut: Promise<void> | null = null
 
+    function clearPrompt() {
+      releaseHistory = undefined
+      restorePrompt.value = false
+    }
+
+    function skipRestore() {
+      releaseHistory?.()
+      clearPrompt()
+    }
+
+    /** Leave the prompt open on error; the dialog can show the typed key error and retry. */
+    async function restoreHistory(key: string, onProgress?: (done: number) => void) {
+      const c = client.value
+      if (!c) throw new Error('No active client')
+      const result = await c.backup.restore(key, onProgress)
+      if (client.value === c) skipRestore()
+      return result
+    }
+
     function dropClient(): Promise<void> {
       const c = client.value
+      clearPrompt()
       client.value = null
       return c ? c.stop() : Promise.resolve()
     }
@@ -113,7 +136,9 @@ export function createSessionStore(deps: SessionDeps) {
       startError.value = null
       status.value = 'settingUpKeys'
       try {
-        const c = await deps.startClient(profile)
+        let open!: () => void
+        const historyGate = new Promise<void>((resolve) => (open = resolve))
+        const c = await deps.startClient(profile, historyGate)
         if (gen !== epoch) {
           // Abandoned while starting: do not leak the client, and honour a sign-out wipe.
           const force = wipeEpochs.get(gen)
@@ -125,11 +150,19 @@ export function createSessionStore(deps: SessionDeps) {
         c.on('staleDevice', () => {
           if (client.value !== c) return
           // Confirmed by the server: stop working with the old identity. Sign-out wipes it.
+          clearPrompt()
           staleFlush = stopStale(c).catch(() => false)
           status.value = 'staleDevice'
         })
         client.value = c
         status.value = 'ready'
+        // Offline startup must still work. A missed prompt can be restored from Settings.
+        const offer = c.freshDatabase && (await c.backup.status().catch(() => null)) === 'available'
+        if (gen !== epoch || client.value !== c || status.value !== 'ready') return
+        if (offer) {
+          releaseHistory = open
+          restorePrompt.value = true
+        } else open()
       } catch (e) {
         if (gen !== epoch) return
         if (e instanceof StaleDeviceError) {
@@ -220,6 +253,7 @@ export function createSessionStore(deps: SessionDeps) {
       // A device found stale has no client, but its local data must still go.
       const staleId = status.value === 'staleDevice' ? user.value?.id : undefined
       const wipeId = fallback ? c?.user.id : staleId
+      clearPrompt()
       client.value = null
       try {
         if (!c || fallback) {
@@ -257,6 +291,9 @@ export function createSessionStore(deps: SessionDeps) {
       status,
       user,
       client,
+      restorePrompt,
+      restoreHistory,
+      skipRestore,
       api: deps.api,
       startError,
       bootstrap,

@@ -1,7 +1,7 @@
 import type { Api } from '../api/endpoints'
 import { b64u } from '../encoding'
-import type { Stores } from '../storage/stores'
-import { encryptRecord } from './records'
+import type { RestoredMessage, Stores } from '../storage/stores'
+import { decryptRecord, encryptRecord, latestPerMessage, type BackupRecord } from './records'
 import {
   deriveBackupKeys,
   formatRecoveryKey,
@@ -12,6 +12,13 @@ import {
 const BATCH = 100
 const INTERVAL_MS = 2_000
 const MAX_BACKOFF_MS = 60_000
+
+export class WrongRecoveryKeyError extends Error {
+  constructor() {
+    super("That key doesn't match this backup.")
+    this.name = 'WrongRecoveryKeyError'
+  }
+}
 
 export class UnsyncedBackupError extends Error {
   constructor() {
@@ -33,6 +40,7 @@ export class BackupService {
     private readonly userId: string,
     private readonly stores: Stores,
     private readonly api: Api['backup'],
+    private readonly onRestored?: (changes: RestoredMessage[]) => void,
   ) {}
 
   /** Resume recording before the hub can deliver messages. No network required. */
@@ -58,6 +66,53 @@ export class BackupService {
   async status(): Promise<'off' | 'on' | 'available'> {
     if (this.keys) return 'on'
     return (await this.api.get()) ? 'available' : 'off'
+  }
+
+  restore(
+    keyText: string,
+    onProgress?: (done: number) => void,
+  ): Promise<{ restored: number; failed: number }> {
+    return this.serial(async () => {
+      const raw = parseRecoveryKey(keyText)
+      const keys = await deriveBackupKeys(raw)
+      const server = await this.api.get()
+      if (server?.keyCheck !== b64u.encode(keys.keyCheck)) throw new WrongRecoveryKeyError()
+
+      // A page failure aborts before any writes. A bad item (including one uploaded with
+      // the old key during a reset) must not cost the rest of its page.
+      const records: BackupRecord[] = []
+      let failed = 0
+      let after: number | undefined
+      do {
+        if (this.stopped) throw new Error('Backup service stopped')
+        const page = await this.api.records(after, 500)
+        const results = await Promise.allSettled(
+          page.items.map(async (item) =>
+            decryptRecord(keys.backupKey, this.userId, b64u.decode(item.ciphertext)),
+          ),
+        )
+        for (const result of results) {
+          const r = result.status === 'fulfilled' && result.value
+          if (!r || (r.kind === 'text' ? r.body === undefined : !r.imageUrl)) failed++
+          else records.push(r)
+        }
+        onProgress?.(records.length + failed)
+        after = page.nextAfter ?? undefined
+      } while (after !== undefined)
+
+      if (this.stopped) throw new Error('Backup service stopped')
+      const changes = await this.stores.backupState.restore(
+        formatRecoveryKey(raw),
+        latestPerMessage(records),
+      )
+      if (!this.stopped) {
+        this.keys = keys
+        this.needsRebuild = false
+        this.schedule()
+        this.onRestored?.(changes)
+      }
+      return { restored: changes.length, failed }
+    })
   }
 
   async cardDismissed(): Promise<boolean> {

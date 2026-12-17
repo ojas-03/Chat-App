@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UserProfile } from '../../../src/core/api/types'
+import { WrongRecoveryKeyError } from '../../../src/core/backup/backupService'
 import { UnsyncedBackupError, type ChatClient } from '../../../src/core/chat/chatClient'
 import { StaleDeviceError } from '../../../src/core/crypto/keyManager'
 import { createSessionStore, type SessionDeps } from '../../../src/app/stores/session'
@@ -16,6 +17,11 @@ const profile: UserProfile = {
 function setup(restored: UserProfile | null) {
   let expire = () => {}
   const client = {
+    freshDatabase: false,
+    backup: {
+      status: vi.fn<ChatClient['backup']['status']>().mockResolvedValue('available'),
+      restore: vi.fn<ChatClient['backup']['restore']>().mockResolvedValue({ restored: 3, failed: 1 }),
+    },
     stop: vi.fn<() => Promise<void>>(async () => {}),
     signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
     on: vi.fn<() => () => void>(() => () => {}),
@@ -44,6 +50,73 @@ function setup(restored: UserProfile | null) {
   setActivePinia(createPinia())
   return { store: createSessionStore(deps)(), client, auth, deps, expire: () => expire() }
 }
+
+describe('restore decision', () => {
+  async function start(fresh = true, available = true) {
+    const session = setup(profile)
+    session.client.freshDatabase = fresh
+    if (!available) session.client.backup.status.mockResolvedValue('off')
+    await session.store.bootstrap()
+    const opened = vi.fn<() => void>()
+    void vi.mocked(session.deps.startClient).mock.calls[0]![1].then(opened)
+    await Promise.resolve()
+    return { ...session, opened }
+  }
+
+  it('stays ready with the gate closed through a wrong key, then reports the result and opens', async () => {
+    const { store, client, opened } = await start()
+    expect(store.status).toBe('ready')
+    expect(store.restorePrompt).toBe(true)
+    const wrong = new WrongRecoveryKeyError()
+    client.backup.restore.mockRejectedValueOnce(wrong)
+    await expect(store.restoreHistory('wrong')).rejects.toBe(wrong)
+    expect(store.restorePrompt).toBe(true)
+    expect(opened).not.toHaveBeenCalled()
+    const progress = vi.fn<(done: number) => void>()
+    expect(await store.restoreHistory('key', progress)).toEqual({ restored: 3, failed: 1 })
+    expect(client.backup.restore).toHaveBeenLastCalledWith('key', progress)
+    expect(store.restorePrompt).toBe(false)
+    expect(opened).toHaveBeenCalledOnce()
+  })
+
+  it('skip opens the gate without restoring', async () => {
+    const { store, client, opened } = await start()
+    expect(opened).not.toHaveBeenCalled()
+    store.skipRestore()
+    await Promise.resolve()
+    expect(opened).toHaveBeenCalledOnce()
+    expect(store.restorePrompt).toBe(false)
+    expect(client.backup.restore).not.toHaveBeenCalled()
+  })
+
+  it('a browser with existing data is not prompted', async () => {
+    const { store, client, opened } = await start(false)
+    expect(store.restorePrompt).toBe(false)
+    expect(client.backup.status).not.toHaveBeenCalled()
+    expect(opened).toHaveBeenCalledOnce()
+  })
+
+  it('a fresh browser without a backup opens immediately', async () => {
+    const { store, opened } = await start(true, false)
+    expect(store.restorePrompt).toBe(false)
+    expect(opened).toHaveBeenCalledOnce()
+  })
+
+  it('a delayed backup check cannot open a prompt after expiry', async () => {
+    const { store, client, expire } = setup(profile)
+    client.freshDatabase = true
+    let finish!: () => void
+    client.backup.status.mockReturnValue(new Promise((r) => (finish = () => r('available'))))
+    const starting = store.bootstrap()
+    await vi.waitFor(() => expect(client.backup.status).toHaveBeenCalled())
+    expire()
+    finish()
+    await starting
+    expect(store.status).toBe('signedOut')
+    expect(store.restorePrompt).toBe(false)
+    expect(client.stop).toHaveBeenCalledOnce()
+  })
+})
 
 describe('session store', () => {
   beforeEach(() => setActivePinia(createPinia()))
