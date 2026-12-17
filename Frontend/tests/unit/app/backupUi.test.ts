@@ -34,8 +34,8 @@ async function setup(status: 'off' | 'on' | 'available' | 'offline' = 'off', pro
       if (status === 'offline') throw new Error('offline')
       return status
     }),
-    cardDismissed: vi.fn(async () => false),
-    dismissCard: vi.fn(async () => {}),
+    cardDismissed: vi.fn<BackupService['cardDismissed']>().mockResolvedValue(false),
+    dismissCard: vi.fn<BackupService['dismissCard']>().mockResolvedValue(undefined),
     enable: vi.fn<BackupService['enable']>(),
     reset: vi.fn<BackupService['reset']>(),
     turnOff: vi.fn<BackupService['turnOff']>(),
