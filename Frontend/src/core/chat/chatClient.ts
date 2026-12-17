@@ -11,7 +11,7 @@ import { withLock } from '../locks'
 import type { ChatHub } from '../realtime/chatHub'
 import { deleteUserDatabase, openUserDatabase, type UserDatabase } from '../storage/db'
 import { Sealer } from '../storage/sealing'
-import { createStores, type Stores } from '../storage/stores'
+import { createStores, type StoredMessage, type Stores } from '../storage/stores'
 import { MessagePipeline, type ChatEvents, type ConnectionState } from './pipeline'
 import { ResendCoordinator } from './resend'
 import { syncAll } from './sync'
@@ -47,6 +47,8 @@ export type ChatClientOptions = {
 
 /** As the hub's own reconnect policy: 0, 2 s, 5 s, 10 s, then 30 s forever. */
 const RETRY_DELAYS_MS = [0, 2000, 5000, 10000, 30000]
+const DELIVERY_RETRY_MS = 5_000
+const MAX_DELIVERY_RETRY_MS = 60_000
 /** Backend ValidationLimits.MaxPresenceQuerySize. */
 const PRESENCE_CHUNK = 200
 const UNKNOWN_NAME = 'Your contact'
@@ -82,6 +84,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   private stopped = false
   private stopping: Promise<void> | null = null
   private cancelWait: (() => void) | null = null
+  private deliveryTimer?: ReturnType<typeof setTimeout>
   private historyGate?: Promise<void>
   private syncing: Promise<void> | null = null
   private syncAgain = false
@@ -110,7 +113,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       }
       this.emit('conversationsChanged')
       // Initial restore is followed by sync. A Settings merge needs its own retry trigger.
-      if (!this.historyGate && !this.stale) {
+      if (this.canDeliver()) {
         for (const id of waiting) this.track(this.pipeline.retryWaiting(id))
       }
     })
@@ -125,6 +128,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       this.now,
       () => this.assertCurrent(),
     )
+    const canDeliver = () => this.canDeliver()
     this.pipeline = new MessagePipeline({
       stores,
       sessions: this.sessions,
@@ -132,17 +136,13 @@ export class ChatClient extends Emitter<ChatEvents> {
       sendRest: (receiverId, msg) => opts.api.messages.send(receiverId, msg),
       uploadImage: (image) => opts.api.messages.uploadImage(image),
       checkStale: () => this.track(this.confirmStale()),
+      canDeliver,
       queue: (...args) => this.resends.queue(...args),
       me: opts.user.id,
       now: opts.serverNow ?? this.now,
       events: this,
     })
-    this.resends = new ResendCoordinator(
-      opts.api.resendRequests,
-      stores,
-      this.pipeline,
-      () => !this.stopped && !this.stale,
-    )
+    this.resends = new ResendCoordinator(opts.api.resendRequests, stores, this.pipeline, canDeliver)
     this.subscribe()
   }
 
@@ -240,6 +240,7 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   private async shutdown(): Promise<void> {
     this.stopped = true
+    this.cancelDeliveryRetry()
     this.backup.stop()
     for (const off of this.subscriptions.splice(0)) off()
     this.cancelWait?.()
@@ -287,17 +288,22 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   private subscribe(): void {
     const { hub, sessions } = this
+    const onWaiting = (row: StoredMessage) => {
+      if (row.status === 'waiting') this.scheduleDeliveryRetry()
+    }
     this.subscriptions.push(
+      this.on('messageAdded', onWaiting),
+      this.on('messageUpdated', onWaiting),
       hub.on('message', (m) => {
         this.track(
           this.pipeline.receive(m).then((row) => {
             // A placeholder needs a request; an answer (even after restore) can free a slot.
             if (
-              !this.historyGate &&
+              this.canDeliver() &&
               m.receiverId === this.user.id &&
               (row?.kind === 'pending' || row?.serverId !== m.id)
             ) {
-              return this.resends.pump()
+              return this.resends.pump().then(() => this.watchDelivery())
             }
           }),
         )
@@ -305,11 +311,13 @@ export class ChatClient extends Emitter<ChatEvents> {
       hub.on('userOnline', (id) => this.setPresence(id, true)),
       hub.on('userOffline', (id) => this.setPresence(id, false)),
       hub.on('identityKeyChanged', (id) => this.track(sessions.resetSession(id))),
-      hub.on('bundlePublished', (id) => this.track(this.pipeline.retryWaiting(id))),
+      hub.on('bundlePublished', (id) => {
+        if (this.canDeliver()) this.track(this.pipeline.retryWaiting(id))
+      }),
       hub.on('resendRequested', () => {
         // Missing originals are not evidence of loss until the user has decided.
         const answer = () => {
-          if (!this.stopped) this.track(this.resends.fulfil())
+          if (this.canDeliver()) this.track(this.resends.fulfil().then(() => this.watchDelivery()))
         }
         if (this.historyGate) void this.historyGate.then(answer)
         else answer()
@@ -375,19 +383,69 @@ export class ChatClient extends Emitter<ChatEvents> {
         pipeline: this.pipeline,
       })
       this.emit('conversationsChanged')
-      this.track(this.resends.fulfil())
+      this.track(this.resends.fulfil().then(() => this.watchDelivery()))
       if (!this.synced) {
         this.synced = true
         await this.pipeline.failOrphans()
       }
       await this.queryPresence(conversations.map((c) => c.user.id))
       // A partner may have published new keys while this device was away.
-      for (const id of await this.stores.messages.partnersWithWaiting()) {
-        await this.pipeline.retryWaiting(id)
-      }
+      await this.retryWaiting()
     } catch {
       // Offline or stopped: the next (re)connect syncs again.
+    } finally {
+      // Include persisted work even if loading the conversation list failed.
+      this.track(this.watchDelivery())
     }
+  }
+
+  private canDeliver(): boolean {
+    return !this.stopped && !this.stale && !this.historyGate && this.state === 'connected'
+  }
+
+  private async retryWaiting(): Promise<void> {
+    for (const id of await this.stores.messages.partnersWithWaiting()) {
+      if (!this.canDeliver()) return
+      await this.pipeline.retryWaiting(id)
+    }
+  }
+
+  private async watchDelivery(delay = DELIVERY_RETRY_MS): Promise<void> {
+    if (!this.canDeliver() || this.deliveryTimer !== undefined) return
+    if (
+      (await this.resends.pending()) ||
+      (await this.stores.messages.partnersWithWaiting()).length
+    ) {
+      this.scheduleDeliveryRetry(delay)
+    }
+  }
+
+  /**
+   * A first conversation gets no BundlePublished, and unavailable/expired requests have no push.
+   * Keep one timer through the whole pass, without polling unrelated endpoints or holding idle().
+   */
+  private scheduleDeliveryRetry(delay = DELIVERY_RETRY_MS): void {
+    if (!this.canDeliver() || this.deliveryTimer !== undefined) return
+    const timer = setTimeout(() => {
+      this.track(
+        this.retryDelivery().finally(() => {
+          if (this.deliveryTimer !== timer) return
+          this.deliveryTimer = undefined
+          return this.watchDelivery(Math.min(delay * 2, MAX_DELIVERY_RETRY_MS))
+        }),
+      )
+    }, delay)
+    this.deliveryTimer = timer
+  }
+
+  private async retryDelivery(): Promise<void> {
+    await this.retryWaiting()
+    if (this.canDeliver() && (await this.resends.pending())) await this.resends.fulfil()
+  }
+
+  private cancelDeliveryRetry(): void {
+    clearTimeout(this.deliveryTimer)
+    this.deliveryTimer = undefined
   }
 
   /** Re-queries the presence of `ids` (for example a chat just started). Never rejects. */
@@ -416,7 +474,10 @@ export class ChatClient extends Emitter<ChatEvents> {
     if (this.state === state) return
     this.state = state
     // Presence is only known while connected; the next connect queries it again.
-    if (state !== 'connected') for (const id of this.onlineUsers) this.setPresence(id, false)
+    if (state !== 'connected') {
+      this.cancelDeliveryRetry()
+      for (const id of this.onlineUsers) this.setPresence(id, false)
+    }
     this.emit('connection', state)
   }
 
@@ -469,6 +530,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   private markStale(): void {
     if (this.stale || this.stopped) return
     this.stale = true
+    this.cancelDeliveryRetry()
     this.emit('staleDevice')
   }
 

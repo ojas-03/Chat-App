@@ -13,6 +13,7 @@ export class ResendCoordinator {
   private running: Promise<void> | null = null
   private again = false
   private checkRequests = false
+  private blocked = false
 
   constructor(
     private readonly api: Api['resendRequests'],
@@ -40,8 +41,20 @@ export class ResendCoordinator {
 
   /** A live receive queued a request or freed a slot. */
   pump(): Promise<void> {
+    if (!this.active()) return Promise.resolve()
     this.again = true
     return (this.running ??= this.run())
+  }
+
+  /** In addition to local requests, retry failed server checks and answers waiting on keys. */
+  async pending(): Promise<boolean> {
+    const queue = this.stores.resendQueue
+    return (
+      this.checkRequests ||
+      this.blocked ||
+      (await queue.count('requested')) > 0 ||
+      (await queue.count('queued')) > 0
+    )
   }
 
   /** Sync and ResendRequested also check the server. A burst during a pass needs one more pass. */
@@ -79,6 +92,7 @@ export class ResendCoordinator {
       await this.applyUnavailable(unavailable)
       if (canPost) canPost = await this.sendRequests()
       const progress = await this.answer(toFulfil, restarted, waiting)
+      this.blocked = waiting.size > 0
       // GET has no cursor. Removing even one answer can uncover the next request. The
       // unavailable list is capped independently, even if every requester is blocked.
       if (unavailable.length < MAX_OPEN && (toFulfil.length < MAX_OPEN || !progress)) return
@@ -100,6 +114,7 @@ export class ResendCoordinator {
           requesterId,
           !restarted.has(requesterId),
         )
+        if (!this.active()) return false
         if (sent) {
           restarted.add(requesterId)
           await this.remove(messageId)
@@ -139,6 +154,7 @@ export class ResendCoordinator {
     try {
       await this.api.request(ids)
     } catch (e) {
+      if (!this.active()) return false
       if (!(e instanceof ApiError)) throw e
       // Server cap or concurrent insert: stop here, including any untried half of a split.
       if (e.status === 409) return false
@@ -146,6 +162,7 @@ export class ResendCoordinator {
       if (ids.length === 1) {
         const id = ids[0]!
         await this.pipeline.markLost(id)
+        if (!this.active()) return false
         await this.stores.resendQueue.delete(id)
         return true
       }
@@ -153,6 +170,7 @@ export class ResendCoordinator {
       if (!(await this.postBatch(ids.slice(0, middle)))) return false
       return this.postBatch(ids.slice(middle))
     }
+    if (!this.active()) return false
     await this.stores.resendQueue.markRequested(ids)
     return true
   }
@@ -161,7 +179,9 @@ export class ResendCoordinator {
     for (const id of ids) {
       if (!this.active()) return
       await this.pipeline.markLost(id)
+      if (!this.active()) return
       await this.remove(id)
+      if (!this.active()) return
       await this.stores.resendQueue.delete(id)
     }
   }

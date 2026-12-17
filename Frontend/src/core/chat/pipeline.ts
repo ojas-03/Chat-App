@@ -79,6 +79,8 @@ export type PipelineDeps = {
   /** `POST /api/messages/images`. */
   uploadImage(image: Blob): Promise<{ url: string }>
   checkStale(): void
+  /** Recheck after async work before a background retry writes or sends. */
+  canDeliver(): boolean
   queue: ResendCoordinator['queue']
   me: string
   /** Estimated server time (ms), for local timestamps that sort among the server's. */
@@ -196,7 +198,7 @@ export class MessagePipeline {
     }
     if (this.closed) return Promise.reject(new ClientStoppedError())
     const state = { again: false, done: Promise.resolve() }
-    state.done = this.run(async () => {
+    state.done = this.runDelivery(partnerId, async () => {
       try {
         do {
           state.again = false
@@ -302,7 +304,9 @@ export class MessagePipeline {
       if (row?.kind !== 'pending') return
       await this.locked(row.conversationId, async () => {
         const current = await messages.get(row.localId)
-        if (current?.kind === 'pending') await this.patch(current, { kind: 'lost' })
+        if (current?.kind === 'pending' && this.deps.canDeliver()) {
+          await this.patch(current, { kind: 'lost' })
+        }
       })
     })
   }
@@ -313,7 +317,7 @@ export class MessagePipeline {
    * a failed send throws so the request stays open.
    */
   resendOriginal(serverId: string, requesterId: string, restart: boolean): Promise<boolean> {
-    return this.run(async () => {
+    return this.runDelivery(requesterId, async () => {
       const { sessions, stores } = this.deps
       // Wait for an in-flight image/waiting send to store its id before looking it up.
       const row = await this.locked(requesterId, () => stores.messages.getByServerId(serverId))
@@ -328,15 +332,22 @@ export class MessagePipeline {
         return false
       }
 
+      if (!this.deps.canDeliver()) throw new ClientStoppedError()
       if (restart) await sessions.restartSession(requesterId)
-      const text = await sessions.encrypt(requesterId, {
+      const payload: Payload = {
         type: 'text',
         body: row.body ?? '',
         imageUrl: row.imageUrl,
         resendOf: serverId,
         sentAt: row.createdAt,
+      }
+      const text = await sessions.encrypt(requesterId, payload, (writes) => {
+        if (!this.deps.canDeliver()) throw new ClientStoppedError()
+        return stores.commit(writes)
       })
+      if (!this.deps.canDeliver()) throw new ClientStoppedError()
       const dto = await this.transmit(requesterId, { text })
+      if (!this.deps.canDeliver()) throw new ClientStoppedError()
       await stores.messages.markKnown(dto.id)
       return true
     })
@@ -421,7 +432,7 @@ export class MessagePipeline {
 
   private async retryWaitingOnce(partnerId: string): Promise<void> {
     const rows = await this.deps.stores.messages.waiting(partnerId)
-    if (rows.length === 0) return
+    if (rows.length === 0 || !this.deps.canDeliver()) return
     // A stored envelope is a resend whose outcome is unknown (offline, lost result): it is sent
     // again as it is, in the session that made it. Otherwise the current session (if any) is for
     // the identity that rejected them.
@@ -439,6 +450,7 @@ export class MessagePipeline {
    */
   private async sendWaiting(localId: string): Promise<boolean> {
     const found = await this.deps.stores.messages.get(localId)
+    if (!this.deps.canDeliver()) return false
     if (found?.status !== 'waiting') return true
     let current: StoredMessage = found
     const { conversationId: partnerId, body, imageUrl, createdAt } = current
@@ -452,6 +464,7 @@ export class MessagePipeline {
           current = next
         })
       }
+      if (!this.deps.canDeliver()) return false
       const { envelope } = current
       if (imageUrl !== undefined) {
         dto = await this.transmit(partnerId, { text: envelope, imageUrl })
@@ -461,6 +474,7 @@ export class MessagePipeline {
         return true // nothing to send
       }
     } catch (e) {
+      if (!this.deps.canDeliver()) return false
       // Refused for the partner's keys: the envelope is for keys they no longer have, so the
       // next run starts a new session. Offline or no bundle yet: the next trigger tries again.
       if (e instanceof RecipientKeysChangedError && current.envelope !== undefined) {
@@ -468,7 +482,9 @@ export class MessagePipeline {
       }
       return false
     }
-    // createdAt stays: the message keeps its place at both ends.
+    // A successful REST send still counts if the hub disconnected and missed the echo.
+    // Keep createdAt so the message retains its place at both ends.
+    if (this.closed) return false
     await this.patch(current, { serverId: dto.id, status: 'sent' })
     return true
   }
@@ -633,6 +649,7 @@ export class MessagePipeline {
     const { stores } = this.deps
     // Sealed before the transaction opens: no WebCrypto await may run inside it.
     const message = await stores.prepare.message(row)
+    if (row.status === 'waiting' && !this.deps.canDeliver()) throw new ClientStoppedError()
     await stores.commit([...writes, message])
   }
 
@@ -648,6 +665,11 @@ export class MessagePipeline {
 
   private locked<T>(partnerId: string, fn: () => Promise<T>): Promise<T> {
     return withLock(convLock(partnerId), fn)
+  }
+
+  /** Neither retry source may restart the other's session between encryption and send. */
+  private runDelivery<T>(partnerId: string, fn: () => Promise<T>): Promise<T> {
+    return this.run(() => withLock('delivery:' + partnerId, fn))
   }
 
   /** Call inside the conversation lock. */
