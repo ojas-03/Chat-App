@@ -4,7 +4,7 @@ import { AuthSession } from '../../core/api/auth'
 import { createApi, type Api } from '../../core/api/endpoints'
 import { ApiClient } from '../../core/api/http'
 import type { UserProfile } from '../../core/api/types'
-import { ChatClient } from '../../core/chat/chatClient'
+import { ChatClient, UnsyncedBackupError } from '../../core/chat/chatClient'
 import { acquireActiveTab } from '../../core/chat/tabLock'
 import { StaleDeviceError } from '../../core/crypto/keyManager'
 import { createChatHub } from '../../core/realtime/chatHub'
@@ -59,13 +59,24 @@ export function createSessionStore(deps: SessionDeps) {
     // Bumped whenever a start must be abandoned (newer start, expiry, lock lost, sign-out).
     // Async steps compare it after each await and back out if it moved.
     let epoch = 0
-    // Epochs whose in-flight start must wipe the local data once it resolves (sign-out).
-    const wipeEpochs = new Set<number>()
+    // Sign-outs during start, including whether the user explicitly allowed an unsynced wipe.
+    const wipeEpochs = new Map<number, boolean>()
+    let staleFlush: Promise<boolean> | null = null
+    let signingOut: Promise<void> | null = null
 
     function dropClient(): Promise<void> {
       const c = client.value
       client.value = null
       return c ? c.stop() : Promise.resolve()
+    }
+
+    async function stopStale(c: ChatClient): Promise<boolean> {
+      let synced = await c.backup.flush().catch(() => false)
+      if (synced && c.backup.recording) {
+        synced = (await c.stores.outbox.count().catch(() => -1)) === 0 && !c.pipeline.busy
+      }
+      if (client.value === c) await dropClient()
+      return synced
     }
 
     // Session expiry is not sign-out: stop the client but keep the local database.
@@ -97,6 +108,7 @@ export function createSessionStore(deps: SessionDeps) {
     }
 
     async function startClient(profile: UserProfile, gen: number) {
+      staleFlush = null
       user.value = profile
       startError.value = null
       status.value = 'settingUpKeys'
@@ -104,14 +116,17 @@ export function createSessionStore(deps: SessionDeps) {
         const c = await deps.startClient(profile)
         if (gen !== epoch) {
           // Abandoned while starting: do not leak the client, and honour a sign-out wipe.
-          await (wipeEpochs.delete(gen) ? c.signOutAndWipe() : c.stop()).catch(() => {})
+          const force = wipeEpochs.get(gen)
+          wipeEpochs.delete(gen)
+          if (force === undefined) await c.stop()
+          else await c.signOutAndWipe({ force }).catch(() => c.stop())
           return
         }
         c.on('staleDevice', () => {
           if (client.value !== c) return
           // Confirmed by the server: stop working with the old identity. Sign-out wipes it.
+          staleFlush = stopStale(c).catch(() => false)
           status.value = 'staleDevice'
-          void dropClient()
         })
         client.value = c
         status.value = 'ready'
@@ -175,24 +190,41 @@ export function createSessionStore(deps: SessionDeps) {
       await startClient(profile, ++epoch)
     }
 
-    async function signOut() {
-      acceptExpiry = false
-      wipeEpochs.add(epoch)
-      epoch++
+    function signOut(force = false): Promise<void> {
+      signingOut ??= finishSignOut(force === true).finally(() => (signingOut = null))
+      return signingOut
+    }
+
+    async function finishSignOut(force: boolean) {
+      const gen = epoch
+      if (status.value === 'staleDevice' && staleFlush) {
+        const synced = await staleFlush
+        if (gen !== epoch) return
+        if (!synced && !force) throw new UnsyncedBackupError()
+      }
       const c = client.value
+      let fallback = false
+      if (c) {
+        // Do not change the epoch, expiry handling, or visible session until a wipe is allowed.
+        try {
+          await c.signOutAndWipe({ force })
+        } catch (e) {
+          if (e instanceof UnsyncedBackupError) throw e
+          fallback = true
+        }
+        if (gen !== epoch) return
+      }
+      acceptExpiry = false
+      if (status.value === 'settingUpKeys') wipeEpochs.set(epoch, force)
+      epoch++
       // A device found stale has no client, but its local data must still go.
-      const staleId = !c && status.value === 'staleDevice' ? user.value?.id : undefined
+      const staleId = status.value === 'staleDevice' ? user.value?.id : undefined
+      const wipeId = fallback ? c?.user.id : staleId
       client.value = null
       try {
-        if (c) {
-          await c.signOutAndWipe().catch(async () => {
-            // Signing out must not leave history behind: log out and wipe without the client.
-            await deps.auth.logout().catch(() => {})
-            await deps.wipeLocal(c.user.id)
-          })
-        } else {
+        if (!c || fallback) {
           await deps.auth.logout().catch(() => {})
-          if (staleId) await deps.wipeLocal(staleId)
+          if (wipeId) await deps.wipeLocal(wipeId)
         }
       } finally {
         user.value = null

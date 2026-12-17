@@ -1,7 +1,7 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UserProfile } from '../../../src/core/api/types'
-import type { ChatClient } from '../../../src/core/chat/chatClient'
+import { UnsyncedBackupError, type ChatClient } from '../../../src/core/chat/chatClient'
 import { StaleDeviceError } from '../../../src/core/crypto/keyManager'
 import { createSessionStore, type SessionDeps } from '../../../src/app/stores/session'
 
@@ -199,8 +199,9 @@ describe('takeover, staleness and sign-out', () => {
     const handlers = new Map<string, () => void>()
     const client = {
       user: profile,
+      backup: { flush: vi.fn<ChatClient['backup']['flush']>(async () => true) },
       stop: vi.fn<() => Promise<void>>(async () => {}),
-      signOutAndWipe: vi.fn<() => Promise<void>>(async () => {}),
+      signOutAndWipe: vi.fn<ChatClient['signOutAndWipe']>(async () => {}),
       on: vi.fn<(event: string, fn: () => void) => () => void>((event, fn) => {
         handlers.set(event, fn)
         return () => {}
@@ -296,11 +297,17 @@ describe('takeover, staleness and sign-out', () => {
     expect(t.auth.register).toHaveBeenLastCalledWith('a@b.c', 'A', 'password', true)
   })
 
-  it('a confirmed stale device stops the client; sign-out then wipes its data', async () => {
+  it('a confirmed stale device flushes before stopping; sign-out then wipes its data', async () => {
     const t = fullSetup()
     await t.store.bootstrap()
+    let resume!: () => void
+    t.client.backup.flush.mockReturnValueOnce(new Promise((r) => (resume = () => r(true))))
     t.emit('staleDevice')
     expect(t.store.status).toBe('staleDevice')
+    expect(t.client.backup.flush).toHaveBeenCalledOnce()
+    expect(t.client.stop).not.toHaveBeenCalled()
+    resume()
+    await settle()
     expect(t.client.stop).toHaveBeenCalledOnce()
     expect(t.store.client).toBeNull()
     expect(t.client.signOutAndWipe).not.toHaveBeenCalled()
@@ -308,6 +315,48 @@ describe('takeover, staleness and sign-out', () => {
     await t.store.signOut()
     expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
     expect(t.store.status).toBe('signedOut')
+  })
+
+  it('a failed stale flush still stops the client but needs explicit force before wiping', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.client.backup.flush.mockRejectedValueOnce(new Error('offline'))
+    t.emit('staleDevice')
+    await expect(t.store.signOut()).rejects.toBeInstanceOf(UnsyncedBackupError)
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.store.status).toBe('staleDevice')
+    expect(t.auth.logout).not.toHaveBeenCalled()
+    expect(t.deps.wipeLocal).not.toHaveBeenCalled()
+    await t.store.signOut(true)
+    expect(t.deps.wipeLocal).toHaveBeenCalledWith(profile.id)
+  })
+
+  it('sign-out refuses when the outbox cannot be flushed until forced', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    const error = new UnsyncedBackupError()
+    t.client.signOutAndWipe.mockRejectedValueOnce(error)
+    await expect(t.store.signOut()).rejects.toBe(error)
+    expect(t.store.status).toBe('ready')
+    expect(t.store.client).toBe(t.client)
+    expect(t.store.user).toEqual(profile)
+    expect(t.auth.logout).not.toHaveBeenCalled()
+    expect(t.client.stop).not.toHaveBeenCalled()
+    expect(t.deps.wipeLocal).not.toHaveBeenCalled()
+    await t.store.signOut(true)
+    expect(t.client.signOutAndWipe).toHaveBeenLastCalledWith({ force: true })
+    expect(t.store.status).toBe('signedOut')
+  })
+
+  it('cancelled sign-out leaves normal expiry handling in place', async () => {
+    const t = fullSetup()
+    await t.store.bootstrap()
+    t.client.signOutAndWipe.mockRejectedValueOnce(new UnsyncedBackupError())
+    await expect(t.store.signOut()).rejects.toBeInstanceOf(UnsyncedBackupError)
+    t.expire()
+    expect(t.store.status).toBe('signedOut')
+    expect(t.client.stop).toHaveBeenCalledOnce()
+    expect(t.deps.wipeLocal).not.toHaveBeenCalled()
   })
 
   it('sign-out still wipes local data and signs out when the client fails to', async () => {
