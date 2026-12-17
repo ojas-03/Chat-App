@@ -2,8 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref, useId } from 'vue'
 import { useSessionStore } from '../stores/session'
 
-const props = defineProps<{ partnerId: string; partnerName: string }>()
-const emit = defineEmits<{ close: []; changed: [] }>()
+const props = defineProps<{
+  partnerId: string
+  partnerName: string
+  setVerified: (checked: boolean) => Promise<void>
+}>()
+const emit = defineEmits<{ close: [] }>()
 const session = useSessionStore()
 const titleId = useId()
 const dialog = ref<HTMLDialogElement | null>(null)
@@ -36,9 +40,8 @@ async function load() {
 async function toggle(event: Event) {
   const checked = (event.target as HTMLInputElement).checked
   try {
-    await session.client?.setVerified(props.partnerId, checked)
+    await props.setVerified(checked)
     verified.value = checked
-    emit('changed')
   } catch {
     // The identity changed meanwhile: show what is stored now.
     await load()

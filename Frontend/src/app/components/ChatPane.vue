@@ -28,6 +28,12 @@ async function loadVerified() {
   }
 }
 
+// The write can finish after Escape unmounts the dialog. Refresh from the owning pane.
+async function setVerified(checked: boolean) {
+  await session.client?.setVerified(partnerId, checked)
+  await loadVerified()
+}
+
 function closeVerify() {
   if (!verifyOpen.value) return
   verifyOpen.value = false
@@ -85,7 +91,7 @@ onBeforeUnmount(() => off())
       v-if="verifyOpen"
       :partner-id="partnerId"
       :partner-name="name"
-      @changed="loadVerified"
+      :set-verified="setVerified"
       @close="closeVerify"
     />
   </section>

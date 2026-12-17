@@ -73,6 +73,31 @@ async function setup(status: 'off' | 'on' | 'available' | 'offline' = 'off', pro
   return { session, chat: useChatStore(pinia), backup, view, button, click, settings }
 }
 
+test('closing Verify while the local write is pending still updates the chat badge', async () => {
+  const { session, chat, view, click } = await setup()
+  let verified = false
+  const write = Promise.withResolvers<void>()
+  const client = session.client!
+  client.safetyNumber = async () => '12345'.repeat(12)
+  client.stores.identities = {
+    ...client.stores.identities,
+    get: async () => ({ identityKey: 'bob', verified }),
+  }
+  client.setVerified = async (_, checked) => {
+    await write.promise
+    verified = checked
+  }
+  chat.activePartnerId = 'bob'
+  await flushPromises()
+  await click('Verify')
+  await view.get('dialog[open] input[type=checkbox]').setValue(true)
+  await view.get('dialog[open]').trigger('cancel')
+  expect(view.find('dialog[open]').exists()).toBe(false)
+  write.resolve()
+  await flushPromises()
+  expect(view.text()).toContain('Verified')
+})
+
 test('earlier-session links open Backup outside the sidebar without leaving the chat', async () => {
   const { chat, click, view } = await setup('available')
   chat.activePartnerId = 'bob'
