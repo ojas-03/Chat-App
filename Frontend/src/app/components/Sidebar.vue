@@ -10,7 +10,7 @@ import ConversationList from './ConversationList.vue'
 import NewChatDialog from './NewChatDialog.vue'
 import ProfileDialog from './ProfileDialog.vue'
 
-const emit = defineEmits<{ backup: [] }>()
+const emit = defineEmits<{ backup: []; signOut: [] }>()
 const session = useSessionStore()
 const chat = useChatStore()
 const menuOpen = ref(false)
@@ -26,6 +26,11 @@ function closeMenu() {
 function openBackup() {
   closeMenu()
   emit('backup')
+}
+
+function signOut() {
+  closeMenu()
+  emit('signOut')
 }
 
 function openProfile() {
@@ -91,7 +96,7 @@ const iconButton =
           <button
             type="button"
             class="block w-full px-4 py-2 text-left text-sm text-gray-800 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-brand-600"
-            @click="session.signOut()"
+            @click="signOut"
           >
             Sign out
           </button>

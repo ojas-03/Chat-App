@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { useTemplateRef } from 'vue'
 import BlockingScreen from './components/BlockingScreen.vue'
+import SignOutConfirm from './components/SignOutConfirm.vue'
 import { useSessionStore } from './stores/session'
 
 const session = useSessionStore()
+const signOutConfirm = useTemplateRef('signOutConfirm')
 const button =
   'rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-600'
 </script>
@@ -33,7 +36,8 @@ const button =
     title="Orvyx is now active on another device"
     message="You signed in on another browser. Sign out to remove the data on this one."
   >
-    <button type="button" :class="button" @click="session.signOut()">Sign out</button>
+    <button type="button" :class="button" @click="signOutConfirm?.request()">Sign out</button>
+    <SignOutConfirm ref="signOutConfirm" />
   </BlockingScreen>
   <RouterView v-else />
 </template>

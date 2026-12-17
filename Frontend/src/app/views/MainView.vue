@@ -1,16 +1,18 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, useTemplateRef, watch } from 'vue'
 import BackupCard from '../components/BackupCard.vue'
 import BackupDialog from '../components/BackupDialog.vue'
 import OrvyxLogo from '../components/OrvyxLogo.vue'
 import ChatPane from '../components/ChatPane.vue'
 import RestoreDialog from '../components/RestoreDialog.vue'
 import Sidebar from '../components/Sidebar.vue'
+import SignOutConfirm from '../components/SignOutConfirm.vue'
 import { useChatStore } from '../stores/chat'
 import { useSessionStore } from '../stores/session'
 
 const chat = useChatStore()
 const session = useSessionStore()
+const signOutConfirm = useTemplateRef('signOutConfirm')
 const backupOpen = ref(false)
 const restoreOpen = ref(false)
 const backupChanged = ref(false)
@@ -68,7 +70,7 @@ function finishBackup(failures = 0) {
         class="w-full flex-col border-r border-gray-200 bg-white md:flex md:w-96 md:shrink-0"
         :class="chat.activePartnerId ? 'hidden' : 'flex'"
       >
-        <Sidebar @backup="backupOpen = true">
+        <Sidebar @backup="backupOpen = true" @sign-out="signOutConfirm?.request()">
           <BackupCard v-if="!backupChanged" @open="backupOpen = true" />
         </Sidebar>
       </aside>
@@ -91,5 +93,6 @@ function finishBackup(failures = 0) {
       @restore="openRestore"
     />
     <RestoreDialog v-else-if="restoreOpen" @close="restoreOpen = false" @restored="finishBackup" />
+    <SignOutConfirm ref="signOutConfirm" />
   </div>
 </template>
