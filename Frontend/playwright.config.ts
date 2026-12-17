@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import process from 'node:process'
-import { defineConfig } from '@playwright/test'
+import { defineConfig, type PageScreenshotOptions } from '@playwright/test'
 
 // .env.local holds E2E_DATABASE_URL (a secret: never log it) and the screen size.
 if (existsSync('.env.local')) process.loadEnvFile('.env.local')
@@ -15,11 +17,20 @@ const width = Math.round(screenWidth * 0.59)
 const height = Math.round(screenHeight * 0.59)
 const left = Math.round((screenWidth - width) / 2)
 const top = Math.round((screenHeight - height) / 2)
+const port = Number(process.env.E2E_PORT ?? 5173)
+const baseURL = `http://localhost:${port}`
+const runId = randomBytes(16).toString('hex')
+// Keep typed and displayed keys out of failure captures.
+const screenshot = {
+  mode: 'only-on-failure',
+  style: '[data-testid="recovery-key"], input { visibility: hidden !important; }',
+} satisfies PageScreenshotOptions & { mode: 'only-on-failure' }
 
 export default defineConfig({
   testDir: './tests/e2e',
   // Playwright passes the runner's config metadata to every worker and global teardown.
-  metadata: { runId: randomBytes(16).toString('hex') },
+  metadata: { runId },
+  outputDir: join(process.env.E2E_OUTPUT_DIR ?? tmpdir(), `orvyx-${runId}`),
   globalTeardown: './tests/e2e/global-teardown.ts',
   timeout: 60_000,
   expect: { timeout: 10_000 },
@@ -28,13 +39,13 @@ export default defineConfig({
   workers: 1,
   reporter: [['list']],
   use: {
-    baseURL: 'http://localhost:5173',
+    baseURL,
     headless: false,
     channel: 'chrome',
     viewport: null,
     trace: 'off',
+    screenshot,
     launchOptions: {
-      slowMo: 150,
       args: [`--window-size=${width},${height}`, `--window-position=${left},${top}`],
     },
   },
@@ -48,8 +59,8 @@ export default defineConfig({
       env: { RateLimiting__AuthPermitLimit: '1000' },
     },
     {
-      command: 'npm run dev',
-      url: 'http://localhost:5173',
+      command: `npm run dev -- --port ${port}`,
+      url: baseURL,
       reuseExistingServer: true,
     },
   ],

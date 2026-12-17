@@ -37,6 +37,7 @@ export async function registerUser(
   const email = `${emailPrefix(test.info().config)}${randomBytes(8).toString('hex')}@example.com`
   await page.bringToFront()
   await page.goto('/register')
+  await expect(page, 'Check E2E_PORT: this server must be Orvyx').toHaveTitle('Orvyx')
   await page.getByLabel('Full name').fill(name)
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill(PASSWORD)

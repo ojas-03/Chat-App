@@ -53,8 +53,9 @@ checks fail and teardown is skipped. Interrupted runs can leave users behind; la
 delete them.
 
 Use `npx playwright test tests/e2e/history.spec.ts` for just the five history and delivery cases.
-Tests use installed Chrome, visible and centred at about 35% of the screen, with slowed-down
-actions. Never run headless or enable tracing: the backup and restore dialogs display recovery keys.
+Set `E2E_PORT` to a free local port if another app is using 5173. Tests use installed Chrome,
+visible and centred at about 35% of the screen. Never run headless or enable tracing: the backup
+and restore dialogs display recovery keys.
 
 ## History and delivery
 
