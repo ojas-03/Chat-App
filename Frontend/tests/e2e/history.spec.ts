@@ -47,6 +47,10 @@ test('restores history after sign-out', async ({ browser }) => {
   await signOut(alice)
 
   await signIn(alice, aliceUser.email)
+  // Reloading is not a decision to skip the restore.
+  await expect(restorePrompt(alice)).toBeVisible()
+  await alice.reload()
+  await expect(restorePrompt(alice)).toBeVisible()
   await submitKey(alice, key)
   await expect(restorePrompt(alice)).toBeHidden()
   await openChat(alice, bobName)
@@ -81,6 +85,27 @@ test('a message sent while the recipient is signed out arrives after sign-in', a
   await expect(log(bob).getByText('Welcome back')).toBeVisible()
   await alice.bringToFront()
   await expect(waiting).toHaveCount(0)
+  await expect(log(alice).getByText('Sent', { exact: true })).toBeVisible()
+  await aliceContext.close()
+  await bobContext.close()
+})
+
+test('a first-ever message reaches a returning recipient without a prior conversation', async ({
+  browser,
+}) => {
+  const { alice, bob, aliceName, bobName, bobUser, aliceContext, bobContext } =
+    await twoUsers(browser)
+  await signOut(bob)
+  await startChat(alice, bobName)
+  await send(alice, 'First hello')
+  await expect(log(alice).getByText(`Waiting for ${bobName} to come online`)).toBeVisible()
+  await signIn(bob, bobUser.email)
+
+  // No conversation existed when Bob published his bundle, so Alice receives no push.
+  await expect(bob.getByRole('button', { name: aliceName })).toBeVisible({ timeout: 40_000 })
+  await openChat(bob, aliceName)
+  await expect(log(bob).getByText('First hello')).toBeVisible()
+  await alice.bringToFront()
   await expect(log(alice).getByText('Sent', { exact: true })).toBeVisible()
   await aliceContext.close()
   await bobContext.close()
