@@ -52,8 +52,9 @@ cannot apply its test override to an already running server. Set `E2E_DATABASE_U
 checks fail and teardown is skipped. Interrupted runs can leave users behind; later runs never
 delete them.
 
-Use `npx playwright test tests/e2e/history.spec.ts` for just the five history and delivery cases.
-Set `E2E_PORT` to a free local port if another app is using 5173. Tests use installed Chrome,
+Use `npx playwright test tests/e2e/history.spec.ts` for just the history and delivery cases.
+Set `E2E_PORT` to a free local port if another app is using 5173. `E2E_OUTPUT_DIR` selects a
+parent directory for temporary test output (defaults to the system temp folder). Tests use installed Chrome,
 visible and centred at about 35% of the screen. Never run headless or enable tracing: the backup
 and restore dialogs display recovery keys.
 
@@ -64,12 +65,14 @@ and restore dialogs display recovery keys.
   new sent, received and waiting messages, including captions and image links. The server never
   receives the key. Identity keys and ratchet sessions are not backed up.
 - **Restore:** after signing in on a fresh browser, enter the recovery key or skip and merge
-  history later from **Settings → Backup → Restore history**. Lost keys cannot be recovered.
+  history later from **Settings → Backup → Restore history**. Reloading the prompt does not
+  skip it. Lost keys cannot be recovered.
   **Reset backup** replaces the server copy with history still on this browser under a new key.
   **Turn off** deletes the server backup.
 - **Waiting delivery:** signing out retires the browser's keys when online. Text and captions
   addressed to missing or replaced keys wait on the sender's browser. It retries when the
-  recipient publishes keys, on sync, or when the sender taps the waiting bubble.
+  recipient publishes keys, on sync, or when the sender taps the waiting bubble. While connected,
+  the sender also retries with backoff, including for a first chat with no previous messages.
 - **Resend recovery:** after restore or skip, a fresh browser syncs full history. For unreadable
   incoming messages it asks the original sender to resend, then fills the placeholder in place.
   If the sender no longer has a copy or the request expires after 30 days, the message may be
