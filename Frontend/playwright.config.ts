@@ -1,9 +1,12 @@
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import process from 'node:process'
 import { defineConfig } from '@playwright/test'
 
 // .env.local holds E2E_DATABASE_URL (a secret: never log it) and the screen size.
 if (existsSync('.env.local')) process.loadEnvFile('.env.local')
+// Failure page snapshots could include a recovery key.
+process.env.PLAYWRIGHT_NO_COPY_PROMPT = '1'
 
 const screenWidth = Number(process.env.SCREEN_WIDTH ?? 1920)
 const screenHeight = Number(process.env.SCREEN_HEIGHT ?? 1080)
@@ -15,6 +18,8 @@ const top = Math.round((screenHeight - height) / 2)
 
 export default defineConfig({
   testDir: './tests/e2e',
+  // Playwright passes the runner's config metadata to every worker and global teardown.
+  metadata: { runId: randomBytes(16).toString('hex') },
   globalTeardown: './tests/e2e/global-teardown.ts',
   timeout: 60_000,
   expect: { timeout: 10_000 },
@@ -27,7 +32,7 @@ export default defineConfig({
     headless: false,
     channel: 'chrome',
     viewport: null,
-    trace: 'retain-on-failure',
+    trace: 'off',
     launchOptions: {
       slowMo: 150,
       args: [`--window-size=${width},${height}`, `--window-position=${left},${top}`],

@@ -24,6 +24,7 @@ test('wrong password shows the server message', async ({ page }) => {
 })
 
 test('client-side validation blocks a short password', async ({ page }) => {
+  await page.bringToFront()
   await page.goto('/register')
   await page.getByLabel('Full name').fill('Carol')
   await page.getByLabel('Email').fill('not-an-email')
@@ -38,11 +39,13 @@ test('second tab shows "open in another window" and Use here takes over', async 
   await registerUser(first, 'Dave')
 
   const second = await context.newPage()
+  await second.bringToFront()
   await second.goto('/')
   await expect(second.getByText('Orvyx is open in another window')).toBeVisible()
 
   await second.getByRole('button', { name: 'Use here' }).click()
   await expect(second.getByRole('heading', { name: 'Chats' })).toBeVisible()
+  await first.bringToFront()
   await expect(first.getByText('Orvyx is open in another window')).toBeVisible()
 })
 
@@ -50,6 +53,7 @@ test('second tab shows "open in another window" and Use here takes over', async 
 async function restart(browser: Browser, context: BrowserContext) {
   const state = await context.storageState()
   const restarted = await browser.newContext({
+    viewport: null,
     storageState: { ...state, cookies: state.cookies.filter((c) => c.expires > 0) },
   })
   return restarted.newPage()
@@ -59,7 +63,7 @@ for (const remember of [false, true]) {
   test(`"Keep me signed in" ${remember ? 'ticked keeps' : 'unticked ends'} the session across a browser restart`, async ({
     browser,
   }) => {
-    const context = await browser.newContext()
+    const context = await browser.newContext({ viewport: null })
     const page = await context.newPage()
     const { email } = await registerUser(page, 'Remy')
     await page.getByRole('button', { name: 'Settings' }).click()
@@ -72,6 +76,7 @@ for (const remember of [false, true]) {
 
     const after = await restart(browser, context)
     await context.close()
+    await after.bringToFront()
     await after.goto('/')
     const expected = remember ? 'Chats' : 'Sign in to Orvyx'
     await expect(after.getByRole('heading', { name: expected })).toBeVisible()

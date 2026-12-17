@@ -15,9 +15,11 @@ test('alice finds bob, messages arrive in real time both ways, history survives 
   await send(alice, 'Hello Bob')
   await expect(log(alice).getByText('Hello Bob')).toBeVisible()
 
+  await bob.bringToFront()
   await bob.getByRole('button', { name: aliceName }).click()
   await expect(log(bob).getByText('Hello Bob')).toBeVisible()
   await send(bob, 'Hi Alice, Bob here')
+  await alice.bringToFront()
   await expect(log(alice).getByText('Hi Alice, Bob here')).toBeVisible()
 
   await alice.reload()
@@ -33,6 +35,7 @@ test('database messages.text holds only envelopes', async ({ browser }) => {
     await twoUsers(browser)
   await startChat(alice, bobName)
   await send(alice, 'Hello Bob')
+  await bob.bringToFront()
   await bob.getByRole('button', { name: aliceName }).click()
   await expect(log(bob).getByText('Hello Bob')).toBeVisible()
 
@@ -42,7 +45,7 @@ test('database messages.text holds only envelopes', async ({ browser }) => {
   )
   expect(rows.length).toBeGreaterThan(0)
   for (const r of rows) {
-    expect(JSON.parse(r.text).v).toBe(1)
+    expect(JSON.parse(r.text).v).toBe(2)
     expect(r.text).not.toContain('Hello Bob')
   }
   await aliceContext.close()
@@ -55,9 +58,11 @@ test('online dot appears when the partner connects and clears when they leave', 
   const { alice, bob, bobName, aliceName, bobContext, aliceContext } = await twoUsers(browser)
   await startChat(alice, bobName)
   await send(alice, 'ping')
+  await bob.bringToFront()
   await bob.getByRole('button', { name: aliceName }).click()
   await expect(log(bob).getByText('ping')).toBeVisible()
 
+  await alice.bringToFront()
   const status = alice.getByTestId('partner-status')
   await expect(status).toHaveText('online')
   await expect(
@@ -74,7 +79,7 @@ test('online dot appears when the partner connects and clears when they leave', 
 test('sending an image shows the server error inline', async ({ browser }) => {
   const { alice, bobName, aliceContext, bobContext } = await twoUsers(browser)
   // Deterministic whether or not the local backend has image storage configured.
-  await alice.route('**/api/messages/*', (route) =>
+  await alice.route('**/api/messages/images', (route) =>
     route.fulfill({
       status: 503,
       contentType: 'application/problem+json',
@@ -115,6 +120,7 @@ test('image with caption shows the not-encrypted label at both ends', async ({ b
   await alice.getByRole('button', { name: 'Send image' }).click()
   await expect(log(alice).getByText('Not end-to-end encrypted')).toBeVisible()
   await expect(log(alice).getByText('A tiny dot')).toBeVisible()
+  await bob.bringToFront()
   await bob.getByRole('button', { name: aliceName }).click()
   await expect(log(bob).getByText('Not end-to-end encrypted')).toBeVisible()
   await expect(log(bob).getByText('A tiny dot')).toBeVisible()

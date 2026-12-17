@@ -8,6 +8,7 @@ const PNG = Buffer.from(
 )
 
 async function openProfile(page: Page) {
+  await page.bringToFront()
   await page.getByRole('button', { name: 'Settings' }).click()
   await page.getByRole('button', { name: 'Profile' }).click()
   const dialog = page.getByRole('dialog', { name: 'Profile' })
@@ -32,6 +33,7 @@ test('renaming updates the sidebar for the partner after reload', async ({ brows
   // The signed-in user was updated in place.
   await expect((await openProfile(bob)).getByLabel('Full name')).toHaveValue(newName)
 
+  await alice.bringToFront()
   await alice.reload()
   await expect(alice.getByRole('button', { name: newName })).toBeVisible()
   await expect(alice.getByRole('button', { name: bobName })).toHaveCount(0)
