@@ -7,6 +7,7 @@ import Composer from './Composer.vue'
 import MessageList from './MessageList.vue'
 import VerifyDialog from './VerifyDialog.vue'
 
+defineEmits<{ backup: [] }>()
 const chat = useChatStore()
 const session = useSessionStore()
 // The pane is keyed by partner, so the partner never changes while it is mounted.
@@ -78,7 +79,7 @@ onBeforeUnmount(() => off())
         Verify
       </button>
     </header>
-    <MessageList />
+    <MessageList @backup="$emit('backup')" />
     <Composer />
     <VerifyDialog
       v-if="verifyOpen"

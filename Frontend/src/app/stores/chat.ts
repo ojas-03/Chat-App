@@ -20,8 +20,9 @@ export type ConversationItem = {
   preview: string
 }
 
-export function previewOf(m: StoredMessage | undefined): string {
+export function previewOf(m: StoredMessage | undefined, partnerName?: string): string {
   if (!m) return ''
+  if (m.status === 'waiting' && partnerName) return `🕓 Waiting for ${partnerName} to come online`
   const text = previewOfKind(m)
   return m.status === 'waiting' ? `🕓 ${text}` : text
 }
@@ -36,7 +37,7 @@ function previewOfKind(m: StoredMessage): string {
     case 'undecryptable':
       return 'Message could not be decrypted'
     case 'unavailable':
-      return 'Content unavailable'
+      return 'Sent from an earlier session'
     case 'pending':
       return 'Waiting for this message…'
     case 'lost':
@@ -124,7 +125,7 @@ export const useChatStore = defineStore('chat', () => {
       name: user?.fullName ?? 'Unknown user',
       profilePic: user?.profilePic ?? null,
       lastAt,
-      preview: previewOf(latest),
+      preview: previewOf(latest, user?.fullName),
     }
   }
 

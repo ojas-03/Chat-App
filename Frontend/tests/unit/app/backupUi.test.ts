@@ -4,6 +4,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import App from '../../../src/app/App.vue'
+import { useChatStore } from '../../../src/app/stores/chat'
 import { useSessionStore } from '../../../src/app/stores/session'
 import MainView from '../../../src/app/views/MainView.vue'
 import { WrongRecoveryKeyError, type BackupService } from '../../../src/core/backup/backupService'
@@ -69,8 +70,28 @@ async function setup(status: 'off' | 'on' | 'available' | 'offline' = 'off', pro
     await click('Settings')
     await click('Backup')
   }
-  return { session, backup, view, button, click, settings }
+  return { session, chat: useChatStore(pinia), backup, view, button, click, settings }
 }
+
+test('earlier-session links open Backup outside the sidebar without leaving the chat', async () => {
+  const { chat, click, view } = await setup('available')
+  chat.activePartnerId = 'bob'
+  chat.activeMessages = [
+    {
+      localId: 'old',
+      conversationId: 'bob',
+      direction: 'out',
+      kind: 'unavailable',
+      status: 'sent',
+      createdAt: '2026-12-14T10:00:00Z',
+    },
+  ]
+  await flushPromises()
+  await click('turn on backup')
+  expect(view.get('dialog[open]').text()).toContain('Restore history')
+  await view.get('dialog[open]').trigger('cancel')
+  expect(chat.activePartnerId).toBe('bob')
+})
 
 test('the card can be dismissed without enabling backup, then Settings can enable it', async () => {
   const { backup, view, click, settings, button } = await setup()

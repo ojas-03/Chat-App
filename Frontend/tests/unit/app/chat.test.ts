@@ -44,6 +44,14 @@ async function until(ok: () => boolean) {
   await nextTick()
 }
 
+test.each([
+  ['unavailable', 'Sent from an earlier session'],
+  ['pending', 'Waiting for this message…'],
+  ['lost', 'This message is no longer available from the sender'],
+] as const)('previews describe %s messages without exposing the old body', (kind, copy) => {
+  expect(previewOf({ kind, body: 'old body' } as StoredMessage)).toBe(copy)
+})
+
 test('previews of waiting messages carry a clock', () => {
   const row = (body: string | undefined, kind: 'text' | 'image'): StoredMessage =>
     ({ kind, body, status: 'waiting', direction: 'out' }) as StoredMessage
@@ -51,6 +59,7 @@ test('previews of waiting messages carry a clock', () => {
   expect(previewOf(row(undefined, 'image'))).toBe('🕓 📷 Photo')
   expect(previewOf(row('sunset', 'image'))).toBe('🕓 📷 Photo sunset')
   expect(previewOf({ ...row('see you', 'text'), status: 'sent' })).toBe('see you')
+  expect(previewOf(row('see you', 'text'), 'Bob')).toBe('🕓 Waiting for Bob to come online')
 })
 
 test('retryWaiting asks the pipeline to resend the active partner', async () => {

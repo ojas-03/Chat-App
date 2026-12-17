@@ -5,6 +5,7 @@ import { dayKey, formatDayHeading } from '../format'
 import { useChatStore } from '../stores/chat'
 import MessageBubble from './MessageBubble.vue'
 
+defineEmits<{ backup: [] }>()
 const NEAR_BOTTOM_PX = 120
 const chat = useChatStore()
 const scroller = ref<HTMLElement | null>(null)
@@ -90,6 +91,7 @@ onMounted(() => void nextTick(toBottom))
         :partner-name="chat.activeUser?.fullName"
         @retry="(id) => chat.retry(id)"
         @retry-waiting="chat.retryWaiting()"
+        @backup="$emit('backup')"
       />
     </section>
   </div>

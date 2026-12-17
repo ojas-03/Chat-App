@@ -78,7 +78,11 @@ function finishBackup(failures = 0) {
         class="min-w-0 flex-1 flex-col md:flex"
         :class="chat.activePartnerId ? 'flex' : 'hidden'"
       >
-        <ChatPane v-if="chat.activePartnerId" :key="chat.activePartnerId" />
+        <ChatPane
+          v-if="chat.activePartnerId"
+          :key="chat.activePartnerId"
+          @backup="backupOpen = true"
+        />
         <div v-else class="m-auto text-center text-gray-500">
           <OrvyxLogo :size="64" class="mb-4 opacity-90" />
           <p class="text-lg">Select a conversation or start a new chat</p>

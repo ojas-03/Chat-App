@@ -22,6 +22,21 @@ test('a waiting message is a button naming the partner; clicking asks for a rese
   expect(w.emitted('retryWaiting')).toHaveLength(1)
 })
 
+test('a waiting image keeps the caption and uses only phrasing content in the retry button', () => {
+  const message: StoredMessage = { ...waiting, kind: 'image', imageUrl: 'https://example.org/a' }
+  const button = mount(MessageBubble, { props: { message } }).get('button')
+  expect(button.text()).toContain('hello')
+  expect(button.find('p').exists()).toBe(false)
+})
+
+test('earlier-session messages link to backup', async () => {
+  const message: StoredMessage = { ...waiting, kind: 'unavailable', status: 'sent', body: undefined }
+  const w = mount(MessageBubble, { props: { message } })
+  expect(w.text()).toContain('Sent from an earlier session — turn on backup to keep your history')
+  await w.get('button').trigger('click')
+  expect(w.emitted('backup')).toHaveLength(1)
+})
+
 test('a sent message is not a button', () => {
   const w = mount(MessageBubble, {
     props: { message: { ...waiting, status: 'sent' } as StoredMessage, partnerName: 'Bob' },
