@@ -467,6 +467,11 @@ test('a full unavailable page drains despite blocked answers, then stops without
   const api = world.backend.api(world.addUser('alice'))
   const alice = await world.start('alice', { api })
   await world.settle()
+  const pending = world.backend.store(world.addUser('bob'), alice.user.id, 'bad', null)
+  await alice.pipeline.receive(pending)
+  const post = vi
+    .spyOn(api.resendRequests, 'request')
+    .mockRejectedValue(new ApiError(409, 'Conflict'))
   const toFulfil = Array.from({ length: 500 }, (_, i) => ({
     messageId: `blocked-${i}`,
     requesterId: 'offline',
@@ -485,6 +490,7 @@ test('a full unavailable page drains despite blocked answers, then stops without
   await world.settle()
   expect(lost).toHaveBeenCalledTimes(501)
   expect(get).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledOnce() // fetching another page isn't a new pump trigger
 })
 
 test('a failed GET waits for the next pump, including a live receive', async () => {
@@ -502,4 +508,73 @@ test('a failed GET waits for the next pump, including a live receive', async () 
   await world.settle()
   expect(get).toHaveBeenCalledTimes(2)
   expect(await alice.stores.resendQueue.count('requested')).toBe(1)
+})
+
+test('deleted messages in the oldest batch become lost without blocking later batches', async () => {
+  const alice = world.addUser('alice')
+  const api = world.backend.api(world.addUser('bob'))
+  const bob = await world.start('bob', { api })
+  await world.settle()
+  const rows = Array.from({ length: 102 }, () =>
+    world.backend.store(alice, bob.user.id, 'unreadable', null),
+  )
+  // Pushes that are no longer on the server by the time the queue is pumped.
+  const deleted = ['deleted-1', 'deleted-2']
+  for (const [i, id] of deleted.entries()) {
+    await bob.pipeline.receive({ ...rows[i * 50]!, id })
+  }
+  const post = vi.spyOn(api.resendRequests, 'request')
+  await bob.sync()
+  await world.settle()
+  expect(post.mock.calls[0]![0]).toHaveLength(100)
+  for (const id of deleted) {
+    expect(post).toHaveBeenCalledWith([id])
+    expect(await bob.stores.messages.getByServerId(id)).toMatchObject({ kind: 'lost' })
+  }
+  const requests = await world.backend.api(alice).resendRequests.list()
+  expect(requests.toFulfil.map((r) => r.messageId)).toEqual(rows.map((m) => m.id))
+  expect(await bob.stores.resendQueue.count('queued')).toBe(0)
+  expect(await bob.stores.resendQueue.count('requested')).toBe(102)
+})
+
+test.each([409, 503])('a %i during isolation leaves unposted ids queued', async (status) => {
+  const alice = world.addUser('alice')
+  const api = world.backend.api(world.addUser('bob'))
+  const bob = await world.start('bob', { api })
+  await world.settle()
+  const dto = world.backend.store(alice, bob.user.id, 'unreadable', null)
+  await bob.pipeline.receive({ ...dto, id: 'deleted', createdAt: new Date(0).toISOString() })
+  const request = api.resendRequests.request
+  const post = vi
+    .spyOn(api.resendRequests, 'request')
+    .mockImplementationOnce(request)
+    .mockRejectedValueOnce(new ApiError(status, 'Try again'))
+  await bob.sync()
+  await world.settle()
+  expect(post).toHaveBeenCalledTimes(2)
+  expect(await bob.stores.resendQueue.count('queued')).toBe(2)
+  expect(await bob.stores.messages.getByServerId('deleted')).toMatchObject({ kind: 'pending' })
+
+  await bob.sync()
+  await world.settle()
+  expect(await bob.stores.messages.getByServerId('deleted')).toMatchObject({ kind: 'lost' })
+  expect(await bob.stores.resendQueue.count('queued')).toBe(0)
+  expect(await bob.stores.resendQueue.count('requested')).toBe(1)
+})
+
+test('a damaged fulfilment requeues the original after the sender deleted the request', async () => {
+  const { alice, bob } = await pair()
+  const original = world.backend.store(alice.user.id, bob.user.id, 'unreadable', null)
+  const answer = parseEnvelope(await resend(alice, bob, original.id))
+  await world.stop(alice)
+  await bob.sync()
+  await world.settle()
+  const api = world.backend.api(alice.user.id).resendRequests
+  await api.delete(original.id)
+  world.backend.post(alice.user.id, bob.user.id, serializeEnvelope({ ...answer, c: '!' }))
+  await world.settle()
+  expect((await api.list()).toFulfil).toEqual([
+    { messageId: original.id, requesterId: bob.user.id },
+  ])
+  expect(await chat(bob, alice)).toMatchObject([{ serverId: original.id, kind: 'pending' }])
 })

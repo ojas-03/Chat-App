@@ -73,10 +73,11 @@ export class ResendCoordinator {
     // A requester only needs one fresh session (or one failed attempt) across all pages.
     const restarted = new Set<string>()
     const waiting = new Set<string>()
+    let canPost = true
     while (this.active()) {
       const { toFulfil, unavailable } = await this.api.list()
       await this.applyUnavailable(unavailable)
-      await this.sendRequests()
+      if (canPost) canPost = await this.sendRequests()
       const progress = await this.answer(toFulfil, restarted, waiting)
       // GET has no cursor. Removing even one answer can uncover the next request. The
       // unavailable list is capped independently, even if every requester is blocked.
@@ -118,23 +119,42 @@ export class ResendCoordinator {
     return progress
   }
 
-  private async sendRequests(): Promise<void> {
+  /** False stops POSTs for this pass, even if there are more GET pages to process. */
+  private async sendRequests(): Promise<boolean> {
     const queue = this.stores.resendQueue
     while (this.active()) {
       const room = MAX_OPEN - (await queue.count('requested'))
-      if (room <= 0) return
+      if (room <= 0) return true
       const batch = await queue.byState('queued', Math.min(BATCH, room))
-      if (!batch.length || !this.active()) return
+      if (!batch.length) return true
       const ids = batch.map((r) => r.serverId)
-      try {
-        await this.api.request(ids)
-      } catch (e) {
-        // Server cap, or a concurrent insert (untyped 409): leave the batch for the next pump.
-        if (e instanceof ApiError && e.status === 409) return
-        throw e
-      }
-      await queue.markRequested(ids)
+      if (!(await this.postBatch(ids))) return false
     }
+    return false
+  }
+
+  /** POST rejects the whole batch for one deleted message. Only a singleton 400 proves loss. */
+  private async postBatch(ids: string[]): Promise<boolean> {
+    if (!this.active()) return false
+    try {
+      await this.api.request(ids)
+    } catch (e) {
+      if (!(e instanceof ApiError)) throw e
+      // Server cap or concurrent insert: stop here, including any untried half of a split.
+      if (e.status === 409) return false
+      if (e.status !== 400) throw e
+      if (ids.length === 1) {
+        const id = ids[0]!
+        await this.pipeline.markLost(id)
+        await this.stores.resendQueue.delete(id)
+        return true
+      }
+      const middle = Math.floor(ids.length / 2)
+      if (!(await this.postBatch(ids.slice(0, middle)))) return false
+      return this.postBatch(ids.slice(middle))
+    }
+    await this.stores.resendQueue.markRequested(ids)
+    return true
   }
 
   async applyUnavailable(ids: string[]): Promise<void> {
