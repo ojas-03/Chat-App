@@ -19,6 +19,7 @@ export type { ChatEvents, ConnectionState } from './pipeline'
 
 /** The parts of `Api` the client uses. */
 export type ChatApi = {
+  backup: Api['backup']
   users: Pick<Api['users'], 'get'>
   conversations: Pick<Api['conversations'], 'list'>
   messages: Pick<Api['messages'], 'list' | 'send' | 'uploadImage'>

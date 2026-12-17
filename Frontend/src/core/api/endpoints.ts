@@ -1,5 +1,7 @@
 import { ApiError, type ApiClient } from './http'
 import type {
+  BackupRecordsPage,
+  BackupResponse,
   ConversationDto,
   MessageDto,
   Paged,
@@ -21,7 +23,23 @@ function qs(params: Record<string, string | number | undefined>): string {
 
 export function createApi(client: ApiClient) {
   const resends = '/api/messages/resend-requests'
+  const backup = '/api/backup'
   return {
+    backup: {
+      get: async (): Promise<BackupResponse | null> => {
+        try {
+          return await client.request<BackupResponse>('GET', backup)
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 404) return null
+          throw e
+        }
+      },
+      put: (keyCheck: string) => client.request<void>('PUT', backup, { keyCheck }),
+      delete: () => client.request<void>('DELETE', backup),
+      upload: (records: string[]) => client.request<void>('POST', `${backup}/records`, { records }),
+      records: (after?: number, limit?: number) =>
+        client.request<BackupRecordsPage>('GET', `${backup}/records${qs({ after, limit })}`),
+    },
     users: {
       me: () => client.request<UserProfile>('GET', '/api/users/me'),
       updateMe: (form: FormData) => client.request<UserProfile>('PUT', '/api/users/me', form),

@@ -37,6 +37,21 @@ export interface ResendRequestsResponse {
   unavailable: string[]
 }
 
+export interface BackupResponse {
+  keyCheck: string
+  recordCount: number
+}
+
+export interface BackupRecordDto {
+  id: number
+  ciphertext: string
+}
+
+export interface BackupRecordsPage {
+  items: BackupRecordDto[]
+  nextAfter: number | null
+}
+
 /** `POST /api/messages/images`: where the uploaded image is, to send by URL. */
 export interface UploadImageResponse {
   url: string

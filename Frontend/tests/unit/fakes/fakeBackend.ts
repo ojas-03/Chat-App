@@ -1,5 +1,11 @@
 import { ApiError } from '@/core/api/http'
-import type { ConversationDto, MessageDto, Paged, UserSummary } from '@/core/api/types'
+import type {
+  BackupRecordDto,
+  ConversationDto,
+  MessageDto,
+  Paged,
+  UserSummary,
+} from '@/core/api/types'
 import { ChatClient, type ChatApi, type ChatClientOptions } from '@/core/chat/chatClient'
 import { parseEnvelope } from '@/core/crypto/envelope'
 import { identityFingerprint } from '@/core/crypto/fingerprint'
@@ -68,6 +74,8 @@ export class FakeBackend {
   deliveries = 0
 
   private readonly requests = new Map<string, Resend>()
+  private readonly backups = new Map<string, { keyCheck: string; records: BackupRecordDto[] }>()
+  private backupSeq = 0
   private readonly connected = new Set<FakeHub>()
   private readonly pending = new Set<Promise<void>>()
   private seq = 0
@@ -83,6 +91,38 @@ export class FakeBackend {
   api(userId: string): ChatApi {
     const keys = this.keys.api(userId)
     return {
+      backup: {
+        get: async () => {
+          const backup = this.backups.get(userId)
+          if (!backup) return null
+          return { keyCheck: backup.keyCheck, recordCount: backup.records.length }
+        },
+        put: async (keyCheck) => {
+          if (b64u.decode(keyCheck).length !== 16) throw new ApiError(400, 'Bad Request')
+          this.backups.set(userId, { keyCheck, records: [] })
+        },
+        delete: async () => {
+          this.backups.delete(userId)
+        },
+        upload: async (records) => {
+          if (records.length < 1 || records.length > 100) throw new ApiError(400, 'Bad Request')
+          for (const ciphertext of records) {
+            const size = b64u.decode(ciphertext).length
+            if (size < 28 || size > 16 * 1024) throw new ApiError(400, 'Bad Request')
+          }
+          const backup = this.backups.get(userId)
+          if (!backup) throw new ApiError(404, 'Not Found')
+          for (const ciphertext of records) {
+            backup.records.push({ id: ++this.backupSeq, ciphertext })
+          }
+        },
+        records: async (after = 0, limit = 500) => {
+          if (after < 0 || limit < 1 || limit > 500) throw new ApiError(400, 'Bad Request')
+          const rows = this.backups.get(userId)?.records.filter((r) => r.id > after) ?? []
+          const items = rows.slice(0, limit).map((r) => ({ ...r }))
+          return { items, nextAfter: rows.length > limit ? items.at(-1)!.id : null }
+        },
+      },
       users: {
         get: async (id) => {
           const u = this.users.get(id)
