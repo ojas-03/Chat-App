@@ -362,6 +362,11 @@ export class MessagePipeline {
     })
   }
 
+  /** Work that could still commit a message after a sign-out flush. */
+  get busy(): boolean {
+    return this.work.size > 0
+  }
+
   /** Refuses new calls (they reject with `ClientStoppedError`); resolves when running ones end. */
   async close(): Promise<void> {
     this.closed = true

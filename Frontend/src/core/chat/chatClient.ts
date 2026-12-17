@@ -1,6 +1,7 @@
 import type { AuthSession } from '../api/auth'
 import type { Api } from '../api/endpoints'
 import type { UserProfile } from '../api/types'
+import { BackupService, UnsyncedBackupError } from '../backup/backupService'
 import { KeyManager, StaleDeviceError, type KeysApi } from '../crypto/keyManager'
 import { computeSafetyNumber } from '../crypto/safetyNumber'
 import { SessionManager } from '../crypto/sessionManager'
@@ -16,6 +17,7 @@ import { ResendCoordinator } from './resend'
 import { syncAll } from './sync'
 
 export type { ChatEvents, ConnectionState } from './pipeline'
+export { UnsyncedBackupError }
 
 /** The parts of `Api` the client uses. */
 export type ChatApi = {
@@ -49,6 +51,7 @@ const UNKNOWN_NAME = 'Your contact'
 /** How long a "not replaced" answer from the server is reused for a burst of messages. */
 const STALE_CHECK_TTL_MS = 10_000
 const STOP_DRAIN_MS = 3_000
+const RETIRE_TIMEOUT_MS = 5_000
 
 const ignore = () => {}
 /** Key maintenance may fail offline, but a confirmed replacement must surface. */
@@ -65,6 +68,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   readonly onlineUsers = new Set<string>()
   readonly user: UserProfile
   readonly pipeline: MessagePipeline
+  readonly backup: BackupService
 
   private readonly resends: ResendCoordinator
   private readonly hub: ChatHub
@@ -92,6 +96,7 @@ export class ChatClient extends Emitter<ChatEvents> {
   ) {
     super()
     this.user = opts.user
+    this.backup = new BackupService(opts.user.id, stores, opts.api.backup)
     this.retryDelays = opts.retryDelaysMs ?? RETRY_DELAYS_MS
     this.now = opts.now ?? Date.now
     this.hub = opts.hubFactory()
@@ -149,6 +154,7 @@ export class ChatClient extends Emitter<ChatEvents> {
       await keyManager.topUpPrekeys().catch(ignoreUnlessStale)
       await keyManager.rotateSignedPrekeyIfDue().catch(ignoreUnlessStale)
       const client = new ChatClient(opts, db, stores, keyManager)
+      await client.backup.start()
       client.track(client.connect())
       return client
     } catch (e) {
@@ -215,6 +221,7 @@ export class ChatClient extends Emitter<ChatEvents> {
 
   private async shutdown(): Promise<void> {
     this.stopped = true
+    this.backup.stop()
     for (const off of this.subscriptions.splice(0)) off()
     this.cancelWait?.()
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -230,13 +237,31 @@ export class ChatClient extends Emitter<ChatEvents> {
   }
 
   /** Sign-out: local history and keys on this browser are deleted. */
-  async signOutAndWipe(): Promise<void> {
+  async signOutAndWipe({ force = false } = {}): Promise<void> {
+    const synced = await this.backup.flush().catch(() => false)
+    if (!synced && !force) throw new UnsyncedBackupError()
     // Read before `stop` closes the database.
     const fingerprint = await this.sessions.ownFingerprint().catch(() => undefined)
+    if (!force && this.backup.recording) {
+      // Nothing may land in the outbox during shutdown, e.g. a send awaiting its ack. Check
+      // immediately before stop() synchronously closes the pipeline to new work.
+      const remaining = await this.stores.outbox.count().catch(() => -1)
+      if (remaining !== 0 || this.pipeline.busy) throw new UnsyncedBackupError()
+    }
     await this.stop()
     // An identity left on the server behaves as a lost device for partners, so a failure here
     // must not keep the user signed in.
-    if (fingerprint) await this.opts.api.keys.retireBundle(fingerprint).catch(ignore)
+    if (fingerprint) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const deadline = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RETIRE_TIMEOUT_MS)
+      })
+      try {
+        await Promise.race([this.opts.api.keys.retireBundle(fingerprint), deadline]).catch(ignore)
+      } finally {
+        clearTimeout(timer)
+      }
+    }
     await this.opts.auth.logout()
     await deleteUserDatabase(this.user.id)
   }
