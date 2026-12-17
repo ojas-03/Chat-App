@@ -157,7 +157,8 @@ test('narrow window shows one pane with a back button', async ({ browser }) => {
   await startChat(alice, bobName)
   await send(alice, 'narrow')
   await expect(log(alice).getByText('narrow')).toBeVisible()
-  await expect(alice.getByRole('button', { name: 'Back' })).toBeHidden()
+  const back = alice.getByRole('button', { name: 'Back', exact: true })
+  await expect(back).toBeHidden()
 
   // Emulate a 390 px page scaled into the real window; never resize the window itself.
   const cdp = await alice.context().newCDPSession(alice)
@@ -172,11 +173,11 @@ test('narrow window shows one pane with a back button', async ({ browser }) => {
     scale: Math.min(1, innerHeight / 800),
   })
   try {
-    await expect(alice.getByRole('button', { name: 'Back' })).toBeVisible()
+    await expect(back).toBeVisible()
     await expect(alice.getByRole('heading', { name: 'Chats' })).toBeHidden()
-    await alice.getByRole('button', { name: 'Back' }).click()
+    await back.click()
     await expect(alice.getByRole('heading', { name: 'Chats' })).toBeVisible()
-    await expect(alice.getByRole('button', { name: 'Back' })).toBeHidden()
+    await expect(back).toBeHidden()
   } finally {
     await cdp.send('Emulation.clearDeviceMetricsOverride')
   }
