@@ -99,6 +99,25 @@ test('new messages update their row locally; only a sync reloads the server list
   expect(list.mock.calls.length).toBeGreaterThan(calls)
 })
 
+test('an older placeholder update does not skip the unloaded page of history', async () => {
+  const alice = world.addUser('alice')
+  const bobId = world.addUser('bob')
+  const rows = Array.from({ length: 55 }, () => world.backend.store(alice, bobId, 'bad', null))
+  const bob = await world.start('bob')
+  await world.settle()
+  const { chat } = await bobsStore(bob)
+  await chat.openChat(alice)
+  expect(chat.activeMessages).toHaveLength(50)
+
+  await world.backend.api(alice).resendRequests.unavailable(rows[0]!.id)
+  await bob.sync()
+  await world.settle()
+  expect(chat.activeMessages).toHaveLength(50)
+  await chat.loadOlder()
+  expect(chat.activeMessages.map((m) => m.serverId)).toEqual(rows.map((m) => m.id))
+  expect(chat.activeMessages[0]!.kind).toBe('lost')
+})
+
 test('the banner shows while not connected, and presence is cleared', async () => {
   const alice = await world.start('alice')
   const bob = await world.start('bob')

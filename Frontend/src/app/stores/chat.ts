@@ -221,7 +221,11 @@ export const useChatStore = defineStore('chat', () => {
     const list = activeMessages.value
     const i = list.findIndex((x) => x.localId === m.localId)
     if (i >= 0) list[i] = m
-    else activeMessages.value = [...list, m].sort(byTime)
+    // A resend may update history far above the loaded page. Inserting it here would move
+    // loadOlder's cursor past every message in between. The page will read its updated state.
+    else if (!hasOlder.value || !list[0] || byTime(m, list[0]) >= 0) {
+      activeMessages.value = [...list, m].sort(byTime)
+    }
   }
 
   function onMessage(m: StoredMessage) {
